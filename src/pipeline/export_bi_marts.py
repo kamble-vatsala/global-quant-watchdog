@@ -269,13 +269,14 @@ def build_all_bi_marts() -> dict[str, pd.DataFrame]:
     mart5["AsOfDate"] = as_of
     mart5 = _clean_bq_columns(mart5)
 
-    # 6. Six Sigma Shewhart ±3σ SPC Scorecard & Whipsaw COPQ Summary
+    ## 6. Six Sigma Shewhart ±3σ SPC Scorecard & Whipsaw COPQ Summary
     print("  [6/6] Building Mart 6: Six Sigma Shewhart ±3σ SPC Scorecard & Whipsaw COPQ...")
     spc_eq = a06.compute_global_spc_scorecard(layer="Equity_Index")["scorecard_df"].copy()
     spc_bw = a06.compute_global_spc_scorecard(layer="Bellwether")["scorecard_df"].copy()
     spc_all = pd.concat([spc_eq, spc_bw], ignore_index=True).drop_duplicates(subset=["Ticker"])
     whip_df = a06.audit_whipsaw_dpmo_and_copq(slippage_bps=10.0)["summary_df"].copy()
 
+    # Poka-Yoke dynamic column match: fail loudly rather than silently writing 0.0
     copq_col = next(
         (c for c in whip_df.columns if ("copq" in c.lower() or "slippage" in c.lower()) and pd.api.types.is_numeric_dtype(whip_df[c])),
         None,
@@ -283,19 +284,16 @@ def build_all_bi_marts() -> dict[str, pd.DataFrame]:
     if copq_col is None:
         raise KeyError(f"Could not find numeric COPQ/Slippage column in analytics06 summary_df: {list(whip_df.columns)}")
 
-    spc_all["Naive_Whipsaw_COPQ_bps_yr"] = round(float(whip_df[copq_col].max()), 2)
-    spc_all["Controlled_COPQ_bps_yr"] = round(float(whip_df[copq_col].min()), 2)
-    spc_all["AsOfDate"] = as_of
-    mart6 = _clean_bq_columns(spc_all)
+    naive_copq = round(float(whip_df[copq_col].max()), 2)
+    ctrl_copq = round(float(whip_df[copq_col].min()), 2)
+    if naive_copq <= 0.0 or ctrl_copq <= 0.0 or ctrl_copq >= naive_copq:
+        raise ValueError(f"Invalid COPQ values detected: naive={naive_copq}, controlled={ctrl_copq}")
 
-    # Attach Whipsaw COPQ benchmark metadata columns cleanly so Looker Studio has full Six Sigma context
-    naive_copq = float(whip_df.iloc[0].get("Slippage_COPQ_bps_yr", 0.0)) if len(whip_df) >= 1 else 0.0
-    ctrl_copq = float(whip_df.iloc[-1].get("Slippage_COPQ_bps_yr", 0.0)) if len(whip_df) >= 2 else 0.0
     spc_all["Naive_Whipsaw_COPQ_bps_yr"] = naive_copq
     spc_all["Controlled_COPQ_bps_yr"] = ctrl_copq
     spc_all["AsOfDate"] = as_of
     mart6 = _clean_bq_columns(spc_all)
-
+     
     elapsed = round(time.perf_counter() - t0, 2)
     print(f"  -> All 6 Gold BI Marts computed in {elapsed}s (As Of {as_of}).")
 

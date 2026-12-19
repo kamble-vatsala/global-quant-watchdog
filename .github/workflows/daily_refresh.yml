@@ -48,7 +48,7 @@ jobs:
       - name: 6. Six Sigma Control Gate — Run 6/6 Ground-Truth Audit
         run: python src/pipeline/audit_ground_truth.py
 
-      - name: 7. Export 6 Gold BI Marts & Atomically Refresh BigQuery Sandbox
+      - name: 7. Export 6 Gold BI Marts, Refresh BigQuery & Run 9/9 SR 11-7 Verification Gate
         env:
           GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
           GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
@@ -57,9 +57,11 @@ jobs:
             printf '%s' "$GCP_SA_KEY" > /tmp/gcp_sa_key.json
             export GOOGLE_APPLICATION_CREDENTIALS=/tmp/gcp_sa_key.json
             python src/pipeline/export_bi_marts.py --upload-bq --bq-project "$GCP_PROJECT_ID" --bq-dataset "$BQ_DATASET"
+            python src/pipeline/verify_all_outputs.py --from-csv --check-bq --bq-project "$GCP_PROJECT_ID" --bq-dataset "$BQ_DATASET"
           else
-            echo "GCP secrets not found — running CSV export verification only."
+            echo "GCP secrets not found — running CSV export & local 8/8 verification gate only."
             python src/pipeline/export_bi_marts.py
+            python src/pipeline/verify_all_outputs.py --from-csv
           fi
 
       - name: 8. Cleanup Temporary Credentials
