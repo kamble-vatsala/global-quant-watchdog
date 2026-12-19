@@ -5,7 +5,7 @@ on:
     # Runs Monday-Friday at 22:30 UTC (after US 4:00 PM ET close & global EOD settlement)
     - cron: "30 22 * * 1-5"
   workflow_dispatch:
-    # Enables 1-click manual refresh anytime from the GitHub Actions tab!
+    # Enables 1-click manual refresh anytime from the GitHub Actions tab
 
 permissions:
   contents: read
@@ -16,7 +16,7 @@ env:
   MKL_NUM_THREADS: "1"
   NUMEXPR_NUM_THREADS: "1"
   PYTHONUNBUFFERED: "1"
-  GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+  PYTHONPATH: "."
   BQ_DATASET: "global_quant_watchdog"
 
 jobs:
@@ -48,23 +48,20 @@ jobs:
       - name: 6. Six Sigma Control Gate — Run 6/6 Ground-Truth Audit
         run: python src/pipeline/audit_ground_truth.py
 
-      - name: 7. Write Least-Privilege GCP Service Account Credentials
-        if: ${{ secrets.GCP_SA_KEY != '' }}
-        run: |
-          printf '%s' "$GCP_SA_KEY" > /tmp/gcp_sa_key.json
-          echo "GOOGLE_APPLICATION_CREDENTIALS=/tmp/gcp_sa_key.json" >> "$GITHUB_ENV"
+      - name: 7. Export 6 Gold BI Marts & Atomically Refresh BigQuery Sandbox
         env:
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
           GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
-
-      - name: 8. Export 6 Gold BI Marts & Atomically Refresh BigQuery Sandbox
         run: |
-          if [ -n "${GCP_PROJECT_ID}" ] && [ -f "/tmp/gcp_sa_key.json" ]; then
-            python src/pipeline/export_bi_marts.py --upload-bq --bq-project "${GCP_PROJECT_ID}" --bq-dataset "${BQ_DATASET}"
+          if [ -n "$GCP_PROJECT_ID" ] && [ -n "$GCP_SA_KEY" ]; then
+            printf '%s' "$GCP_SA_KEY" > /tmp/gcp_sa_key.json
+            export GOOGLE_APPLICATION_CREDENTIALS=/tmp/gcp_sa_key.json
+            python src/pipeline/export_bi_marts.py --upload-bq --bq-project "$GCP_PROJECT_ID" --bq-dataset "$BQ_DATASET"
           else
-            echo "GCP secrets not configured yet — running CSV export verification only."
+            echo "GCP secrets not found — running CSV export verification only."
             python src/pipeline/export_bi_marts.py
           fi
 
-      - name: 9. Cleanup Temporary Credentials
+      - name: 8. Cleanup Temporary Credentials
         if: always()
         run: rm -f /tmp/gcp_sa_key.json
