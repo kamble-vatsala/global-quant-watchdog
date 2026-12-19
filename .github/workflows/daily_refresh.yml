@@ -1,0 +1,70 @@
+name: Daily Global Quant Watchdog Refresh (EOD -> DuckDB -> Audit -> BigQuery)
+
+on:
+  schedule:
+    # Runs Monday-Friday at 22:30 UTC (after US 4:00 PM ET close & global EOD settlement)
+    - cron: "30 22 * * 1-5"
+  workflow_dispatch:
+    # Enables 1-click manual refresh anytime from the GitHub Actions tab!
+
+permissions:
+  contents: read
+
+env:
+  OMP_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+  NUMEXPR_NUM_THREADS: "1"
+  PYTHONUNBUFFERED: "1"
+  GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+  BQ_DATASET: "global_quant_watchdog"
+
+jobs:
+  refresh-quant-bi-pipeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: 1. Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: 2. Set Up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: 3. Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: 4. Fetch Latest Global EOD Market Data (35 Assets)
+        run: python src/pipeline/fetch_global_markets.py
+
+      - name: 5. Rebuild DuckDB Lakehouse (Silver + Gold Causal Views)
+        run: python src/pipeline/build_quant_lakehouse.py
+
+      - name: 6. Six Sigma Control Gate — Run 6/6 Ground-Truth Audit
+        run: python src/pipeline/audit_ground_truth.py
+
+      - name: 7. Write Least-Privilege GCP Service Account Credentials
+        if: ${{ secrets.GCP_SA_KEY != '' }}
+        run: |
+          printf '%s' "$GCP_SA_KEY" > /tmp/gcp_sa_key.json
+          echo "GOOGLE_APPLICATION_CREDENTIALS=/tmp/gcp_sa_key.json" >> "$GITHUB_ENV"
+        env:
+          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+
+      - name: 8. Export 6 Gold BI Marts & Atomically Refresh BigQuery Sandbox
+        run: |
+          if [ -n "${GCP_PROJECT_ID}" ] && [ -f "/tmp/gcp_sa_key.json" ]; then
+            python src/pipeline/export_bi_marts.py --upload-bq --bq-project "${GCP_PROJECT_ID}" --bq-dataset "${BQ_DATASET}"
+          else
+            echo "GCP secrets not configured yet — running CSV export verification only."
+            python src/pipeline/export_bi_marts.py
+          fi
+
+      - name: 9. Cleanup Temporary Credentials
+        if: always()
+        run: rm -f /tmp/gcp_sa_key.json

@@ -1,0 +1,32 @@
+# Python virtual environments & caches
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+
+# Heavy / regenerable local data binaries (rebuilt fresh by pipeline & GitHub Actions)
+data/raw/
+data/bi_exports/
+data/*.duckdb
+data/*.duckdb.wal
+data/*.parquet
+*.csv
+
+# STRICT SECURITY: Never commit GCP keys, credentials, or environment secrets
+*.json
+!package.json
+!tsconfig.json
+.env
+.env.*
+*service_account*
+*sa_key*
+
+# OS & Editor clutter
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

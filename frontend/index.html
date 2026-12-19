@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Global Top-5 Markets Quant & Turmoil Watchdog</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- Sticky Top Institutional Watchdog Header -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand-block">
+        <div class="brand-icon">GW</div>
+        <div>
+          <div class="brand-title">Global Top-5 Markets Quant &amp; Turmoil Watchdog</div>
+          <div class="brand-subtitle">US · UK/EU · Japan · China/HK · India | DuckDB Lakehouse · 7 Analytics · 9 AI/ML Models · Six Sigma SPC</div>
+        </div>
+      </div>
+
+      <div class="header-pills">
+        <span id="hdr-watchdog-pill" class="pill pill-amber">
+          <span>&#9679;</span>
+          <span id="hdr-watchdog-text">Loading 7-Pillar Turmoil Gauge...</span>
+        </span>
+        <span id="hdr-lakehouse-pill" class="pill mono">DuckDB: 35 Assets</span>
+        <a id="hdr-looker-link" href="https://lookerstudio.google.com/reporting/be6b77a7-f4b3-4816-876f-c149a981f08e" target="_blank" rel="noopener" class="pill" title="Open Live 4-Page BigQuery + Looker Studio Executive BI Deck">
+        &#128202; Live BI Deck
+        </a>
+        <a href="/docs" target="_blank" rel="noopener" class="pill">
+          &#9889; Swagger API (/docs)
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <!-- Regulatory & Anti-Leakage Compliance Strip -->
+  <div class="compliance-strip">
+    <strong>EDUCATIONAL QUANTITATIVE ANALYTICS ONLY — NOT INVESTMENT ADVICE:</strong>
+    100% public EOD market data (2015–2026) · Strict T-1 Western-to-East anti-leakage lag · Realistic 10 bps execution slippage · Not personalized SEBI/SEC advice.
+  </div>
+
+  <!-- 4-Tab Navigation Bar -->
+  <nav class="tabbar-wrap" aria-label="Watchdog Console Tabs">
+    <div class="tabbar">
+      <button class="tab-btn active" data-tab="tab1" onclick="switchTab('tab1')">
+        <span class="tab-kicker">Tab 1 · Modules A01 &amp; A02</span>
+        <span class="tab-name">Global Market Pulse &amp; Macro Stress</span>
+        <span class="tab-desc">Base-100 Race, Animated Risk-Return, 6 Macro Gauges &amp; Safe Havens</span>
+      </button>
+
+      <button class="tab-btn" data-tab="tab2" onclick="switchTab('tab2')">
+        <span class="tab-kicker">Tab 2 · Modules A03, A04, A05 &amp; A07</span>
+        <span class="tab-name">Contagion, Spillover &amp; Bellwethers</span>
+        <span class="tab-desc">Crisis Correlation Jump, Granger Lead-Lag, 5-Crisis Replay &amp; Live News</span>
+      </button>
+
+      <button class="tab-btn" data-tab="tab3" onclick="switchTab('tab3')">
+        <span class="tab-kicker">Tab 3 · Models M01 – M09</span>
+        <span class="tab-name">9-Model AI/ML/Quant Suite</span>
+        <span class="tab-desc">Turbulence, GARCH, HMM, IsoForest, PCA, XGBoost+SHAP, India Ridge &amp; Companion</span>
+      </button>
+
+      <button class="tab-btn" data-tab="tab4" onclick="switchTab('tab4')">
+        <span class="tab-kicker">Tab 4 · Module A06 &amp; Unified Brief</span>
+        <span class="tab-name">Six Sigma Turmoil Control &amp; Brief</span>
+        <span class="tab-desc">7-Pillar Watchdog Gauge, Shewhart ±3σ SPC, Whipsaw COPQ &amp; DMAIC</span>
+      </button>
+    </div>
+  </nav>
+
+  <!-- Main Tab Viewport -->
+  <main id="app-viewport" class="container">
+    <div class="loader-box">
+      <div class="spinner"></div>
+      <div>Initializing Global Quant Watchdog Console...</div>
+    </div>
+  </main>
+
+  <!-- Modular Tab Scripts (Strictly One File Per Tab + Shared Engine) -->
+  <script src="/static/app.js"></script>
+  <script src="/static/tab1_pulse.js"></script>
+  <script src="/static/tab2_contagion.js"></script>
+  <script src="/static/tab3_models.js"></script>
+  <script src="/static/tab4_control.js"></script>
+</body>
+</html>

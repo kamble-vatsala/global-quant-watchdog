@@ -1,0 +1,28 @@
+# DMAIC Phase 3 — Analyze: Root-Cause Global Contagion, Spillover & Whipsaw Audit
+## Project 2B: Global Top-5 Markets Quant & Turmoil Watchdog (`2015–2026`)
+
+- **Scope Audited:** 7 Standalone Analytics Modules (`analytics01` through `analytics07`) reading read-only from `data/global_quant_lakehouse.duckdb` (`35` assets, `106,100` daily bars, `3,115` aligned weekdays).
+- **Anti-Leakage Guarantee:** All non-US overnight sensitivity tests, Granger causality tests, and `RELIANCE.NS` macro betas enforced strict **T-1 Western lag alignment** (`max_diff = 0.0`) and **zero holiday return leakage**.
+
+---
+
+## 1. Master Empirical Findings Across All 7 Phase A Analytics Modules
+
+| Module | Standalone File | Root-Cause Question Answered | Verified Empirical Finding (`2015–2026`) |
+| :-: | :--- | :--- | :--- |
+| **1** | `analytics01_market_pulse.py` | Which global markets compounded wealth, and who is currently in a downtrend? | **Nasdaq 100 (`^NDX`)** leads full-horizon CAGR (`16.70%`, Sharpe `0.56`), while only **3/8** global indices sit above SMA200 today (`^FTSE`, `^NSEI`, `^GDAXI`). **Brent Crude (`+44.41%` YTD)** & **Energy (`XLE +43.05%`)** drove 2026 rotation; Wall Street's post-Dec 6, 2026 23×5 pilot (`n=3`) shows early overnight vol share rising (`34–44% -> 53–58%`). |
+| **2** | `analytics02_macro_drivers.py` | Which macro gauges drive stress, and do Safe Havens / Bitcoin protect in crashes? | **5/6 Macro Gauges** flash stress/caution today (`^TNX 4.97%` at 98.5th pct; `DXY 104.71`, `Z=+2.56`; `BTC -42% YTD`, `Z=-2.29`; `^VIX 21.53`). On the **151 worst S&P 500 crash days** (`-269.3 bps` avg), **`TLT`** was the #1 shield (`+53.1 bps`, `70.9%` win rate), while **Bitcoin plunged `-231.0 bps`** (high-beta risk asset, not Digital Gold). **Weekend BTC Shocks (`>=±5%`)** produced a statistically significant **`+114.4 bps`** Monday spread on **India's Nifty 50** (`p = 0.0190`). |
+| **3** | `analytics03_correlation_contagion.py` | Does cross-border diversification collapse during market panics? | **Contagion Verified Twice:** When `VIX >= 20`, Top-5 Local Index mean correlation jumps **`0.342 -> 0.483` (`+0.141`; `0.523` at `VIX>=25`)**, and Synchronous Regional ETFs jump **`0.542 -> 0.728` (`+0.186`; `0.754` at `VIX>=25`)**. **Kritzman-Li Absorption Ratio** peaked at `85.18%` (`2020-03-12`) and sits at **`68.06%` (High Systemic Coupling)** today. |
+| **4** | `analytics04_granger_spillover.py` | Who exports global shocks vs. absorbs them across timezones? | All 8 equity return series passed **ADF Stationarity (`p < 1e-18`)**. Stripping out the 2-hour Europe–US live overlap via **Strict T-1 Multi-Lag Granger (Lags 1–3)** proves **Wall Street dominates overnight transmission**: `US S&P 500 -> Japan Nikkei` (`F = 277.01, ΔR² = 22.15%`), `US S&P 500 -> India Nifty 50` (`F = 100.90, ΔR² = 9.36%`). **13/18** strict `T-1` global features predict Nifty 50 at `p < 0.01` (led by `IWM` and `^GSPC`, `+30 bps` per `+1σ`). |
+| **5** | `analytics05_crisis_stress_test.py` | How do markets & hedges survive 5 structurally different global shocks? | **No single hedge wins every crisis:** `TLT` shielded 2020 COVID (`-15.73%` DD) & Aug 2024 Yen Unwind (`-3.52%` DD) but broke in 2022 Inflation (`-34.93%` DD); **`DXY`** had the shallowest 5-crisis average DD (`-6.07%`). **India (`^NSEI`, `-18.44%` avg DD)** outperformed US/EU/Japan/China across the 5 shocks and recovered from the 2024 Yen Unwind in just **15 days** (vs. Japan's 266 days). |
+| **6** | `analytics06_spc_turmoil_control.py` | Which markets are statistically in control, and how costly are trading whipsaws? | **UK (`Cpk 0.80`)** and **India (`Cpk 0.76, 3.78σ, IN CONTROL`)** lead global stability, while **US (`^GSPC`, `^NDX`)** and **Japan (`^N225`)** flash `OUT OF CONTROL (2 crash breaches/30d)`. Caught **67 synchronized `-3σ` global panics**. Adding a **Six Sigma Regime + 10D Cooldown Filter** across 7 global ETFs (net of `10 bps` slippage) slashed **Whipsaw DPMO by 85.7%** (`2,401 -> 343.1 DPMO`, `4.90σ`), cut slippage COPQ by `34.8 bps/yr`, and cut MaxDD from `-41.2%` (Buy & Hold) to `-25.86%`. |
+| **7** | `analytics07_bellwether_drilldown.py` | How do global macro shocks transmit into concrete bellwether stocks & live news? | **Macro Beta Contrast:** `XOM` surges `+181.8 bps` on top-5% Brent spikes (`Brent 1SD = +91.5 bps, p<0.01`), `RELIANCE.NS` moves `+22.3 bps` on `T-1` Oil Surges vs. `-27.4 bps` on Crashes, `JPM` gains `+49.9 bps` on `+1σ` US10Y jumps, and `NVDA` takes `-162.5 bps` on `+1σ` VIX spikes. Live 30m-TTL VADER strip scored 24 headlines (`7.11 ms` cached). |
+
+---
+
+## 2. Strategic Bridge to Phase B (DMAIC Improve — 9 Standalone AI/ML/Quant Models)
+Phase A proved **four root causes** that directly motivate our 9 Phase B models:
+1. **Univariate SPC misses joint cross-asset decoupling** -> Build **Model 1 (Multivariate Mahalanobis Turbulence)** and **Model 4 (Isolation Forest)**.
+2. **Global volatility clusters in fat-tailed regimes** -> Build **Model 2 (Student-$t$ GARCH)** and **Model 3 (Hamilton Markov-Switching Global Regimes)**.
+3. **India (`^NSEI`) absorbs measurable strict T-1 global shocks** -> Build **Model 5 (PCA Global Factors)**, **Model 6 (Walk-Forward XGBoost + SHAP Turmoil Classifier)**, and **Model 7 (T-1 Ridge India Transmission)**.
+4. **Uncontrolled signals bleed COPQ & single-asset portfolios suffer deep crisis drawdowns** -> Build **Model 8 (Regime-Filtered Tactical Backtester net of 10 bps)** and **Model 9 (Risk-, Budget-, and Horizon-Matched Portfolio Companion Simulator)**.
