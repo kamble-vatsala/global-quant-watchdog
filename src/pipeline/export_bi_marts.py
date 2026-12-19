@@ -276,7 +276,6 @@ def build_all_bi_marts() -> dict[str, pd.DataFrame]:
     spc_all = pd.concat([spc_eq, spc_bw], ignore_index=True).drop_duplicates(subset=["Ticker"])
     whip_df = a06.audit_whipsaw_dpmo_and_copq(slippage_bps=10.0)["summary_df"].copy()
 
-    # Poka-Yoke dynamic column match: never silently fall back to 0.0 if COPQ column name differs
     copq_col = next(
         (c for c in whip_df.columns if ("copq" in c.lower() or "slippage" in c.lower()) and pd.api.types.is_numeric_dtype(whip_df[c])),
         None,
@@ -284,10 +283,8 @@ def build_all_bi_marts() -> dict[str, pd.DataFrame]:
     if copq_col is None:
         raise KeyError(f"Could not find numeric COPQ/Slippage column in analytics06 summary_df: {list(whip_df.columns)}")
 
-    naive_copq = round(float(whip_df[copq_col].max()), 2)
-    ctrl_copq = round(float(whip_df[copq_col].min()), 2)
-    spc_all["Naive_Whipsaw_COPQ_bps_yr"] = naive_copq
-    spc_all["Controlled_COPQ_bps_yr"] = ctrl_copq
+    spc_all["Naive_Whipsaw_COPQ_bps_yr"] = round(float(whip_df[copq_col].max()), 2)
+    spc_all["Controlled_COPQ_bps_yr"] = round(float(whip_df[copq_col].min()), 2)
     spc_all["AsOfDate"] = as_of
     mart6 = _clean_bq_columns(spc_all)
 
