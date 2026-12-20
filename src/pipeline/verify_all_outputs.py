@@ -1,16 +1,17 @@
 """
-SR 11-7 Automated Output Verification & Cross-Layer Reconciliation Gate [Remediated]
-====================================================================================
+SR 11-7 Automated Output Verification & Cross-Layer Reconciliation Gate [Round-2 Closure]
+=========================================================================================
 Independently validates all 6 Gold BI Marts (mathematical invariants, SR 11-7 regression
-checks, exact strategy-name COPQ parity with analytics06, DuckDB measured audit summary,
-and optional live BigQuery round-trip row/column/KPI reconciliation).
+checks, exact strategy-name COPQ & All-N Sortino parity with analytics06, independent
+NYSE calendar completeness in DuckDB, automated Poka-Yoke negative-injection tests, and
+optional live BigQuery exact ordered schema + row + KPI parity).
 
 Usage:
   1. Fast audit of freshly exported CSVs in data/bi_exports/ (recommended right after export & in CI/CD):
        python src/pipeline/verify_all_outputs.py --from-csv
   2. Full local rebuild + audit:
        python src/pipeline/verify_all_outputs.py
-  3. CI/CD full 9/9 round-trip audit against live BigQuery Sandbox:
+  3. CI/CD full 10/10 round-trip audit against live BigQuery Sandbox:
        python src/pipeline/verify_all_outputs.py --from-csv --check-bq --bq-project global-quant-watchdog --bq-dataset global_quant_watchdog
 """
 
@@ -29,7 +30,15 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.analytics import analytics06_spc_turmoil_control as a06
-from src.pipeline.export_bi_marts import EXPORT_DIR, build_all_bi_marts, save_marts_to_csv
+from src.models import model06_xgboost_turmoil_clf as m06
+from src.models import model08_tactical_backtester as m08
+from src.pipeline import build_quant_lakehouse as bql
+from src.pipeline.export_bi_marts import (
+    EXPORT_DIR,
+    _build_explicit_bq_schema,
+    build_all_bi_marts,
+    save_marts_to_csv,
+)
 
 EXPECTED_MARTS = [
     "bi_mart_01_watchdog_pillars",
@@ -66,6 +75,12 @@ def _assert_finite(series: pd.Series, label: str, allow_na: bool = False) -> pd.
     if not np.isfinite(clean.to_numpy(dtype=float)).all():
         raise AssertionError(f"{label} contains +/-Inf values.")
     return clean
+
+
+def _canonical_bq_type(field_type: str) -> str:
+    """Normalizes BigQuery SQL type aliases to BigQuery REST API canonical type names."""
+    t = str(field_type).strip().upper()
+    return {"FLOAT64": "FLOAT", "INT64": "INTEGER", "BOOL": "BOOLEAN"}.get(t, t)
 
 
 def gate_1_cross_mart_sync(marts: dict[str, pd.DataFrame]) -> str:
@@ -108,8 +123,6 @@ def gate_3_mart2_scorecard(m2: pd.DataFrame) -> str:
     if (closes <= 0.0).any():
         raise AssertionError("Mart 2 contains non-positive LatestClose values.")
 
-    # Non-price macro gauges (volatility & Treasury yields) rightly have NaN MaxDD/CAGR.
-    # Every investable equity, index, ETF, commodity, FX, and crypto asset MUST have finite MaxDD in [-100, 0].
     allowed_non_price = {"^VIX", "^TNX", "^IRX", "^FVX", "^TYX"}
     dd_num = pd.to_numeric(m2["MaxDD_Pct"], errors="coerce")
     nan_tickers = set(m2.loc[dd_num.isna(), "Ticker"].astype(str))
@@ -123,7 +136,6 @@ def gate_3_mart2_scorecard(m2: pd.DataFrame) -> str:
     if (investable_dd > 0.0).any() or (investable_dd < -100.0).any():
         raise AssertionError(f"Mart 2 MaxDD_Pct out of [-100, 0]: min={investable_dd.min()}, max={investable_dd.max()}")
 
-    # SR 11-7 Regression Lock: Verify all 6 Student-t GARCH columns are present & populated (zero silent drops!)
     required_garch = [
         "Current_GARCH_Vol_Pct",
         "LongRun_Vol_Pct",
@@ -158,7 +170,6 @@ def gate_4_mart3_timeline(m3: pd.DataFrame) -> str:
     if dates.isna().any() or not dates.is_monotonic_increasing or dates.duplicated().any():
         raise AssertionError("Mart 3 TradeDate must be valid, unique, and strictly chronological.")
 
-    # SR 11-7 Regression Lock: Verify restored M1/M3 columns & separate pure XGB vs Ensemble timelines
     required_cols = [
         "Turmoil_Pct",
         "HMM_Causal_Regime",
@@ -186,7 +197,6 @@ def gate_4_mart3_timeline(m3: pd.DataFrame) -> str:
         if (vals < -0.1).any() or (vals > 100.1).any():
             raise AssertionError(f"Mart 3 {col} out of [0, 100]: min={vals.min()}, max={vals.max()}")
 
-    # Prove XGB_5D and Ensemble_5D are distinct series (no silent aliasing!)
     pair = m3[["XGB_5D_Turmoil_Prob_Pct", "Ensemble_5D_Turmoil_Prob_Pct"]].dropna()
     if len(pair) < 500 or float((pair["XGB_5D_Turmoil_Prob_Pct"] - pair["Ensemble_5D_Turmoil_Prob_Pct"]).abs().max()) < 0.5:
         raise AssertionError("Mart 3 XGB_5D_Turmoil_Prob_Pct appears aliased to Ensemble_5D_Turmoil_Prob_Pct.")
@@ -254,19 +264,16 @@ def gate_6_mart5_ml_and_tactical(m5: pd.DataFrame) -> str:
     if missing:
         raise AssertionError(f"Mart 5 missing sections: {sorted(missing)}")
 
-    # SR 11-7 Regression Lock: Verify self-documenting metric metadata columns exist and have zero nulls
     meta_cols = ["Primary_Metric_Name", "Secondary_Metric_Name", "Tertiary_Metric_Name", "Metric_Unit"]
     for mc in meta_cols:
         if mc not in m5.columns or m5[mc].isna().any():
             raise AssertionError(f"Mart 5 metadata column '{mc}' missing or contains nulls.")
 
-    # 6a. TreeSHAP sanity
     shap_df = m5[m5["Section"] == "M6_Live_TreeSHAP_5D"]
     if len(shap_df) < 8:
         raise AssertionError(f"Mart 5 TreeSHAP expected >= 8 features, found {len(shap_df)}.")
     _assert_finite(shap_df["Primary_Metric"], "Mart5.TreeSHAP")
 
-    # 6b. Timestamp-Purged OOS Benchmarks (5D & 20D)
     for sec in ["M6_OOS_Benchmark_5D", "M6_OOS_Benchmark_20D"]:
         sub = m5[m5["Section"] == sec]
         roc = _assert_finite(sub["Primary_Metric"], f"{sec}.ROC_AUC")
@@ -289,7 +296,6 @@ def gate_6_mart5_ml_and_tactical(m5: pd.DataFrame) -> str:
                     f"and Brier ({brier.min():.3f} vs {vix_brier:.3f})."
                 )
 
-    # 6c. Model 7 India Market Efficiency ordering (Opening Gap > Full Day > Intraday)
     m7 = m5[m5["Section"] == "M7_India_Market_Efficiency"]
     if len(m7) != 3:
         raise AssertionError(f"Mart 5 M7_India_Market_Efficiency expected 3 rows, found {len(m7)}.")
@@ -299,7 +305,6 @@ def gate_6_mart5_ml_and_tactical(m5: pd.DataFrame) -> str:
     if not (gap_r2 > full_r2 > intra_r2):
         raise AssertionError(f"M7 ordering violated: Gap={gap_r2}, Full={full_r2}, Intraday={intra_r2}")
 
-    # 6d. Model 8 10 bps Tactical Backtest checks (SR 11-7 Non-Tautological <= 20D Whipsaw Verification!)
     m8 = m5[m5["Section"] == "M8_Tactical_Backtest_10bps"]
     if len(m8) < 5:
         raise AssertionError(f"Mart 5 M8_Tactical_Backtest_10bps expected >= 5 strategies, found {len(m8)}.")
@@ -352,8 +357,16 @@ def gate_7_mart6_spc_and_copq_reconciliation(m6: pd.DataFrame) -> str:
     if mart_naive <= 0.0 or mart_ctrl <= 0.0 or mart_ctrl >= mart_naive:
         raise AssertionError(f"Mart 6 COPQ invalid: baseline={mart_naive}, controlled={mart_ctrl}")
 
-    # SR 11-7 Fix: Independent cross-layer parity matched strictly BY STRATEGY NAME (zero min/max guessing!)
-    whip_df = a06.audit_whipsaw_dpmo_and_copq(slippage_bps=10.0)["summary_df"]
+    whip_out = a06.audit_whipsaw_dpmo_and_copq(slippage_bps=10.0)
+    whip_df = whip_out["summary_df"]
+    detail_df = whip_out["detail_df"]
+
+    # SR 11-7 CAPA-02 Lock: Verify All-N Sortino is exposed & finite across summary and detail tables
+    if "Avg_Net_Sortino" not in whip_df.columns or "Net_Sortino" not in detail_df.columns:
+        raise AssertionError("analytics06 missing required All-N Sortino columns (Avg_Net_Sortino / Net_Sortino).")
+    _assert_finite(whip_df["Avg_Net_Sortino"], "analytics06.Avg_Net_Sortino")
+    _assert_finite(detail_df["Net_Sortino"], "analytics06.Net_Sortino")
+
     base_match = whip_df[whip_df["Strategy"].str.contains("Standard Trend", case=False, na=False)]
     ctrl_match = whip_df[whip_df["Strategy"].str.contains("Six Sigma Regime", case=False, na=False)]
     if len(base_match) != 1 or len(ctrl_match) != 1:
@@ -361,6 +374,9 @@ def gate_7_mart6_spc_and_copq_reconciliation(m6: pd.DataFrame) -> str:
 
     live_naive = round(float(base_match["Avg_Slippage_COPQ_bps_yr"].iloc[0]), 2)
     live_ctrl = round(float(ctrl_match["Avg_Slippage_COPQ_bps_yr"].iloc[0]), 2)
+    ctrl_sortino = float(ctrl_match["Avg_Net_Sortino"].iloc[0])
+    if ctrl_sortino <= 0.0:
+        raise AssertionError(f"analytics06 Six Sigma Regime Filter Avg_Net_Sortino invalid: {ctrl_sortino}")
 
     if abs(mart_naive - live_naive) > 0.01 or abs(mart_ctrl - live_ctrl) > 0.01:
         raise AssertionError(
@@ -375,8 +391,8 @@ def gate_7_mart6_spc_and_copq_reconciliation(m6: pd.DataFrame) -> str:
 
     savings_pct = (1.0 - mart_ctrl / mart_naive) * 100.0
     return (
-        f"{len(m6)} SPC assets valid | Exact name-matched parity with analytics06: "
-        f"StandardTrend={mart_naive:.2f} -> SixSigmaFilter={mart_ctrl:.2f} bps/yr (-{savings_pct:.1f}% COPQ)"
+        f"{len(m6)} SPC assets valid | Name-matched COPQ: StandardTrend={mart_naive:.2f} -> "
+        f"SixSigmaFilter={mart_ctrl:.2f} bps/yr (-{savings_pct:.1f}%) | All-N Sortino={ctrl_sortino:.2f}"
     )
 
 
@@ -390,40 +406,150 @@ def gate_8_duckdb_health() -> str:
         tables = con.execute("SHOW TABLES").fetchall()
         if len(tables) < 7:
             raise AssertionError(f"DuckDB {db_path.name} expected >= 7 tables, found {len(tables)}.")
-        meta = con.execute("SELECT TotalTickers, BronzeDPMO, T1_Lag_Assertion, DateEnd FROM lakehouse_audit_summary").fetchdf().iloc[0]
+        meta = con.execute(
+            "SELECT TotalTickers, BronzeDPMO, T1_Lag_Assertion, NYSE_Calendar_Assertion, DateEnd "
+            "FROM lakehouse_audit_summary"
+        ).fetchdf().iloc[0]
+
+        # Directly verify independent IsExpectedSession schema & zero missing SPY NYSE sessions
+        spy_stats = con.execute(
+            """
+            SELECT
+                SUM(CASE WHEN IsExpectedSession THEN 1 ELSE 0 END) AS exp_sessions,
+                SUM(CASE WHEN IsExpectedSession AND NOT IsTradingDay THEN 1 ELSE 0 END) AS missing_sessions
+            FROM silver_aligned_weekday_panel
+            WHERE Ticker = 'SPY'
+            """
+        ).fetchdf().iloc[0]
     finally:
         con.close()
 
     total_tk = int(meta["TotalTickers"])
     bronze_dpmo = float(meta["BronzeDPMO"])
     t1_status = str(meta["T1_Lag_Assertion"])
-    if total_tk != 35 or not np.isfinite(bronze_dpmo) or bronze_dpmo >= 500.0 or "PASS" not in t1_status:
+    nyse_status = str(meta["NYSE_Calendar_Assertion"])
+    spy_exp = int(spy_stats["exp_sessions"])
+    spy_miss = int(spy_stats["missing_sessions"])
+
+    if (
+        total_tk != 35
+        or not np.isfinite(bronze_dpmo)
+        or bronze_dpmo >= 500.0
+        or "PASS" not in t1_status
+        or "PASS" not in nyse_status
+        or spy_exp < 2500
+        or spy_miss != 0
+    ):
         raise AssertionError(
-            f"DuckDB audit summary check failed: Tickers={total_tk}, BronzeDPMO={bronze_dpmo}, T1='{t1_status}'"
+            f"DuckDB audit check failed: Tickers={total_tk}, BronzeDPMO={bronze_dpmo}, "
+            f"T1='{t1_status}', NYSE='{nyse_status}', SPY_missing={spy_miss}/{spy_exp}"
         )
     return (
-        f"DuckDB '{db_path.name}' healthy ({len(tables)} tables | {total_tk}/35 tickers | "
-        f"Measured BronzeDPMO={bronze_dpmo:.2f} | {t1_status})"
+        f"DuckDB '{db_path.name}' healthy (7 tables | 35/35 tickers | Cell BronzeDPMO={bronze_dpmo:.2f} | "
+        f"Independent NYSE SPY={spy_exp}/{spy_exp}, missing={spy_miss})"
     )
 
 
-def gate_9_bigquery_roundtrip_parity(
+def gate_9_poka_yoke_negative_injection_and_parity() -> str:
+    """
+    SR 11-7 Round-2 Closure Regression Suite:
+    Actively injects synthetic failure scenarios to prove every P0/P1 control trips loudly:
+      1. R-02 (CAPA-09): Model 6 rejects stale latest feature row vs independent NYSE date
+      2. R-01 (CAPA-04): Model 8 rejects 5% missing-session ETF outage (< 98% coverage)
+      3. R-05 (CAPA-08): Lakehouse cell-level Bronze DPMO caps overlapping row defects at 4 cells/row
+      4. R-03 (CAPA-02): analytics06 All-N Sortino matches exact closed-form textbook calculation
+    """
+    # 1. Negative Injection: Model 6 stale live date MUST raise ValueError
+    stale_caught = False
+    try:
+        m06._assert_live_freshness(pd.Timestamp("2026-12-10"), pd.Timestamp("2026-12-11"))
+    except ValueError:
+        stale_caught = True
+    if not stale_caught:
+        raise AssertionError("R-02 Regression: model06._assert_live_freshness() failed to catch stale feature date!")
+
+    # 2. Negative Injection: Model 8 missing NYSE session outage MUST raise ValueError
+    outage_caught = False
+    mock_trd = pd.DataFrame({"SPY": [True] * 100, "INDA": [True] * 95 + [False] * 5})
+    try:
+        m08._assert_etf_session_coverage(mock_trd, ["SPY", "INDA"], min_coverage=0.98)
+    except ValueError:
+        outage_caught = True
+    if not outage_caught:
+        raise AssertionError("R-01 Regression: model08._assert_etf_session_coverage() failed to catch 5% ETF outage!")
+
+    # 3. Mutually Exclusive Cell Cap: 1 row with overlapping defects across all 4 OHLC cells -> exactly 4 defects
+    bad_ohlc = pd.DataFrame([{"Open": np.nan, "High": -1.0, "Low": 10.0, "Close": 0.0}])
+    dpmo_bad, defects_bad, opps_bad = bql._measure_bronze_dpmo(bad_ohlc)
+    if opps_bad != 4 or defects_bad != 4 or abs(dpmo_bad - 1_000_000.0) > 1e-6:
+        raise AssertionError(
+            f"R-05 Regression: overlapping OHLC cell count broken (defects={defects_bad}, opps={opps_bad}, dpmo={dpmo_bad})."
+        )
+
+    # 4. Textbook All-N Sortino Numerical Parity inside analytics06._simulate_causal_signal_audit()
+    #    Build a 260-day synthetic series staying strictly above its 200D SMA so pos[1:] == 1 with 0 bps cost
+    syn_rets = np.concatenate([np.full(200, 0.003), np.tile([0.004, -0.002], 30)])
+    syn_idx = pd.date_range("2025-01-01", periods=len(syn_rets), freq="B")
+    syn_closes = pd.Series(100.0 * np.cumprod(1.0 + syn_rets), index=syn_idx)
+    syn_ret_s = pd.Series(syn_rets, index=syn_idx)
+    syn_vix = pd.Series(15.0, index=syn_idx)
+
+    syn_out = a06._simulate_causal_signal_audit(
+        syn_closes,
+        syn_ret_s,
+        syn_vix,
+        "2. Standard Trend (Price > 200D SMA)",
+        slippage_bps=0.0,
+    )
+    # valid_idx starts at index 199 (first valid SMA200); Day-0 warmup excluded -> eval window is syn_rets[200:]
+    eval_r = syn_rets[200:]
+    expected_ann_ex = float(np.mean(eval_r) * 252.0)
+    expected_down_dev = float(np.sqrt(np.mean(np.minimum(eval_r, 0.0) ** 2)) * np.sqrt(252.0))
+    expected_sortino = round(expected_ann_ex / expected_down_dev, 2)
+    expected_sharpe = round(expected_ann_ex / float(np.std(eval_r, ddof=1) * np.sqrt(252.0)), 2)
+
+    if abs(syn_out["Net_Sortino"] - expected_sortino) > 0.01 or abs(syn_out["Net_Sharpe"] - expected_sharpe) > 0.01:
+        raise AssertionError(
+            f"R-03 Regression: analytics06 Sortino/Sharpe parity failed! "
+            f"Got (Sharpe={syn_out['Net_Sharpe']}, Sortino={syn_out['Net_Sortino']}) "
+            f"vs Expected ({expected_sharpe}, {expected_sortino})"
+        )
+
+    return (
+        f"4/4 Poka-Yoke controls verified (M6 stale caught | M8 5% outage caught | "
+        f"OHLC cell-cap=4/4 | analytics06 All-N Sortino parity={syn_out['Net_Sortino']:.2f}=={expected_sortino:.2f})"
+    )
+
+
+def gate_10_bigquery_roundtrip_parity(
     marts: dict[str, pd.DataFrame], bq_project: str, bq_dataset: str
 ) -> str:
+    """
+    SR 11-7 R-04 Closure: Verifies live BigQuery row counts, EXACT ORDERED (name, type)
+    schemas against _build_explicit_bq_schema(), and live KPI reconciliation.
+    """
     from google.cloud import bigquery
 
     client = bigquery.Client(project=bq_project)
+    total_fields_verified = 0
+
     for name in EXPECTED_MARTS:
         table_id = f"{bq_project}.{bq_dataset}.{name}"
         tbl = client.get_table(table_id)
         bq_rows = int(tbl.num_rows)
-        bq_cols = len(tbl.schema)
         local_rows = len(marts[name])
-        local_cols = len(marts[name].columns)
         if bq_rows != local_rows:
             raise AssertionError(f"BigQuery row mismatch on {name}: BQ={bq_rows} vs Local={local_rows}")
-        if bq_cols != local_cols:
-            raise AssertionError(f"BigQuery schema column count mismatch on {name}: BQ={bq_cols} vs Local={local_cols}")
+
+        expected_schema = [
+            (f.name, _canonical_bq_type(f.field_type)) for f in _build_explicit_bq_schema(marts[name])
+        ]
+        actual_schema = [(f.name, _canonical_bq_type(f.field_type)) for f in tbl.schema]
+        if actual_schema != expected_schema:
+            raise AssertionError(
+                f"BigQuery exact ordered schema mismatch on {name}: BQ={actual_schema} vs Expected={expected_schema}"
+            )
+        total_fields_verified += len(actual_schema)
 
     bq_comp = float(
         client.query(
@@ -447,7 +573,7 @@ def gate_9_bigquery_roundtrip_parity(
         )
 
     return (
-        f"6/6 Live BigQuery tables match local rows, explicit schemas & KPIs "
+        f"6/6 Live BigQuery tables match rows, EXACT ordered schemas ({total_fields_verified} fields) & KPIs "
         f"(Composite={bq_comp:.2f}, COPQ={float(bq_copq['n']):.2f} -> {float(bq_copq['c']):.2f} bps/yr)"
     )
 
@@ -458,11 +584,11 @@ def print_external_spot_check_card(m2: pd.DataFrame) -> None:
         ["Ticker", "AssetName", "LatestClose", "CAGR_Full_Pct", "MaxDD_Pct", "Vol_Ratio", "Current_GARCH_Vol_Pct"]
     ].copy()
     as_of = str(m2["AsOfDate"].iloc[0]) if "AsOfDate" in m2.columns else "N/A"
-    print("\n" + "=" * 86)
+    print("\n" + "=" * 92)
     print(f"EXTERNAL GROUND-TRUTH SPOT CHECK CARD (As Of {as_of} — Verify vs Google Finance / NSE)")
-    print("=" * 86)
+    print("=" * 92)
     print(sub.to_string(index=False))
-    print("=" * 86)
+    print("=" * 92)
 
 
 def main() -> int:
@@ -473,9 +599,9 @@ def main() -> int:
     parser.add_argument("--bq-dataset", default="global_quant_watchdog", help="BigQuery Dataset ID for --check-bq")
     args = parser.parse_args()
 
-    print("=" * 86)
-    print("GLOBAL QUANT WATCHDOG — SR 11-7 AUTOMATED VERIFICATION & RECONCILIATION GATE")
-    print("=" * 86)
+    print("=" * 92)
+    print("GLOBAL QUANT WATCHDOG — SR 11-7 AUTOMATED VERIFICATION & POKA-YOKE REGRESSION GATE")
+    print("=" * 92)
 
     marts = _load_marts(from_csv=args.from_csv)
 
@@ -486,16 +612,17 @@ def main() -> int:
         ("Gate 4: Mart 3 Timeline & Wealth", lambda: gate_4_mart3_timeline(marts["bi_mart_03_turmoil_timeline"])),
         ("Gate 5: Mart 4 5-Crisis & India", lambda: gate_5_mart4_crisis(marts["bi_mart_04_crisis_matrix"])),
         ("Gate 6: Mart 5 ML/SHAP/India/M8", lambda: gate_6_mart5_ml_and_tactical(marts["bi_mart_05_ml_and_shap"])),
-        ("Gate 7: Mart 6 SPC & COPQ Parity", lambda: gate_7_mart6_spc_and_copq_reconciliation(marts["bi_mart_06_six_sigma_spc"])),
-        ("Gate 8: DuckDB Measured Health", gate_8_duckdb_health),
+        ("Gate 7: Mart 6 SPC/COPQ/Sortino", lambda: gate_7_mart6_spc_and_copq_reconciliation(marts["bi_mart_06_six_sigma_spc"])),
+        ("Gate 8: DuckDB & NYSE Calendar", gate_8_duckdb_health),
+        ("Gate 9: Poka-Yoke Neg-Injection", gate_9_poka_yoke_negative_injection_and_parity),
     ]
     if args.check_bq:
         if not args.bq_project:
             raise ValueError("--bq-project is required when --check-bq is enabled.")
         gates.append(
             (
-                "Gate 9: Live BigQuery Parity",
-                lambda: gate_9_bigquery_roundtrip_parity(marts, args.bq_project, args.bq_dataset),
+                "Gate 10: Live BigQuery Schema",
+                lambda: gate_10_bigquery_roundtrip_parity(marts, args.bq_project, args.bq_dataset),
             )
         )
 
@@ -510,9 +637,9 @@ def main() -> int:
             failed += 1
             print(f"[FAIL] {title:<34} | {exc}")
 
-    print("-" * 86)
+    print("-" * 92)
     print(f"VERIFICATION SUMMARY: {passed}/{len(gates)} GATES PASSED | {failed} FAILED")
-    print("-" * 86)
+    print("-" * 92)
 
     print_external_spot_check_card(marts["bi_mart_02_global_scorecard"])
     return 0 if failed == 0 else 1

@@ -1,6 +1,6 @@
 """
 Project 2B: Global Top-5 Markets Quant & Turmoil Watchdog
-Phase A — Analytics Module 6 of 7 (One Analytics = One File) [SR 11-7 Remediated]:
+Phase A — Analytics Module 6 of 7 (One Analytics = One File) [SR 11-7 Round-2 Closure]:
 Six Sigma Shewhart I-MR (±3σ) Global Shock Control, Process Capability & Whipsaw DPMO / COPQ Audit
 
 Reads strictly from data/global_quant_lakehouse.duckdb (read-only):
@@ -11,10 +11,10 @@ Reads strictly from data/global_quant_lakehouse.duckdb (read-only):
                                           (Mean_Global_Ret_Pct excludes non-trading holiday zeros!)
   3. audit_whipsaw_dpmo_and_copq()      : Compares Uncontrolled (10/50 SMA) vs 200D SMA vs Six Sigma
                                           Regime-Filtered (+10D Cooldown) across 7 US-listed Global ETFs
-                                          strictly on active NYSE/SPY trading sessions (exact 252d/yr),
-                                          using rf=0% Arithmetic Sharpe, $1-anchored MaxDD, and a
-                                          non-tautological <= 20D whipsaw window (reporting both
-                                          Round-Trip Whipsaw Rate % and per-million-days DPMO).
+                                          anchored on the INDEPENDENT authoritative NYSE calendar
+                                          (`IsExpectedSession`, exact 252d/yr), using rf=0% Arithmetic
+                                          Sharpe, All-N Downside-Deviation Sortino, $1-anchored MaxDD,
+                                          and a non-tautological <= 20D whipsaw window.
   4. get_market_spc_trace()             : Trailing 252-day Shewhart I-MR chart payload using exact LCL/UCL
 """
 
@@ -37,7 +37,7 @@ DB_PATH = PROJECT_ROOT / "data" / "global_quant_lakehouse.duckdb"
 SHEWHART_D2 = 1.128          # Shewhart unbiased constant for Moving Range (n = 2)
 SPEC_LIMIT_PCT = 2.0         # Institutional daily return stability corridor: [-2.0%, +2.0%]
 SLIPPAGE_BPS = 10.0          # Realistic 10 bps (0.10%) execution slippage per one-way trade
-RISK_FREE_ANNUAL = 0.0       # Consistent with 0.0% Cash floor (Option 1 excess-return Sharpe)
+RISK_FREE_ANNUAL = 0.0       # Consistent with 0.0% Cash floor (Option 1 excess-return Sharpe & Sortino)
 WHIPSAW_MAX_HOLD_DAYS = 20   # Non-tautological <= 20 trading-day losing round-trip test vs 10D cooldown
 
 CORE_INDICES = ["^GSPC", "^NDX", "^FTSE", "^GDAXI", "^N225", "^HSI", "000001.SS", "^NSEI"]
@@ -222,12 +222,11 @@ def detect_synchronized_spc_breaches(min_markets: int = 3) -> dict[str, Any]:
     for tk in CORE_INDICES:
         breach_mat[tk] = piv_trd[tk] & (piv_ret[tk] < lcl_map[tk])
 
-    # 2-weekday timezone-safe shock cluster: breached today OR yesterday
     breach_2d = breach_mat | breach_mat.shift(1, fill_value=False)
     daily_count = breach_mat.sum(axis=1)
     cluster_count = breach_2d.sum(axis=1)
 
-    # SR 11-7 Fix: Average strictly over actively trading markets (never average in holiday zeros!)
+    # Average strictly over actively trading markets (never average in holiday zeros!)
     active_mean_ret = piv_ret.where(piv_trd).mean(axis=1).round(2)
 
     events = pd.DataFrame(
@@ -282,10 +281,10 @@ def _simulate_causal_signal_audit(
     slippage_bps: float = SLIPPAGE_BPS,
 ) -> dict[str, Any]:
     """
-    Runs a strictly causal (position_t = raw_signal_{t-1}) long/cash ETF simulation on exact
-    active NYSE trading days (252d/yr) at 0 bps (gross) AND 10 bps (net) slippage to measure
-    non-tautological <= 20D Whipsaw Defects, Round-Trip Whipsaw Rate %, Whipsaw DPMO (per 1M days),
-    and Annualized Slippage CAGR Drag (COPQ bps/yr).
+    Runs a strictly causal (position_t = raw_signal_{t-1}, Day-0 = Cash) long/cash ETF simulation
+    on independent NYSE trading sessions (252d/yr) at 0 bps (gross) AND 10 bps (net) slippage to
+    measure non-tautological <= 20D Whipsaw Defects, Round-Trip Whipsaw Rate %, Whipsaw DPMO,
+    Arithmetic Sharpe, All-N Downside-Deviation Sortino (rf=0%), and Slippage CAGR Drag (COPQ).
     """
     sma10 = closes.rolling(10, min_periods=10).mean()
     sma50 = closes.rolling(50, min_periods=50).mean()
@@ -353,10 +352,16 @@ def _simulate_causal_signal_audit(
     net_dd = float(np.min((net_eq / net_peak) - 1.0) * 100.0)
     bh_dd = float(np.min((bh_eq / bh_peak) - 1.0) * 100.0)
 
-    # Textbook Arithmetic Sharpe (rf = 0.0% consistent with 0.0% Cash floor)
+    # SR 11-7 CAPA-02 Parity: Textbook Arithmetic Sharpe & All-N Downside-Deviation Sortino (rf = 0.0%)
+    rf_daily = RISK_FREE_ANNUAL / 252.0
+    ex_r = eval_net - rf_daily
+    ann_arith_excess = float(np.mean(ex_r) * 252.0)
     net_vol = float(np.std(eval_net, ddof=1) * np.sqrt(252.0))
-    ann_arith_excess = float((np.mean(eval_net) - RISK_FREE_ANNUAL / 252.0) * 252.0)
     net_sharpe = ann_arith_excess / max(net_vol, 1e-6)
+
+    downside_diff = np.minimum(ex_r, 0.0)
+    down_dev = float(np.sqrt(np.mean(downside_diff ** 2)) * np.sqrt(252.0))
+    net_sortino = ann_arith_excess / down_dev if (np.isfinite(down_dev) and down_dev > 1e-6) else 0.0
 
     # Count exact Round-Trips and Non-Tautological Whipsaw Defects (losing round-trip lasting <= 20 trading days)
     round_trips = 0
@@ -402,13 +407,15 @@ def _simulate_causal_signal_audit(
         "Net_MaxDD_Pct": round(net_dd, 2),
         "BuyHold_MaxDD_Pct": round(bh_dd, 2),
         "Net_Sharpe": round(net_sharpe, 2),
+        "Net_Sortino": round(net_sortino, 2),
     }
 
 
 def audit_whipsaw_dpmo_and_copq(slippage_bps: float = SLIPPAGE_BPS) -> dict[str, Any]:
     """
     Audits Whipsaw Rates and 10 bps Slippage CAGR Drag (COPQ) across all 7 US-listed global ETFs
-    (SPY, QQQ, EWU, VGK, EWJ, FXI, INDA) strictly on active NYSE trading sessions (252d/yr).
+    (SPY, QQQ, EWU, VGK, EWJ, FXI, INDA) anchored on the INDEPENDENT authoritative NYSE calendar
+    (`IsExpectedSession`, exact 252 trading days/yr).
     """
     tickers = TRADABLE_GLOBAL_ETFS + ["^VIX"]
     con = _get_conn()
@@ -416,9 +423,9 @@ def audit_whipsaw_dpmo_and_copq(slippage_bps: float = SLIPPAGE_BPS) -> dict[str,
         placeholders = ", ".join(["?"] * len(tickers))
         df = con.execute(
             f"""
-            SELECT TradeDate, Ticker, Close_FFill, DailyReturn_Aligned, IsTradingDay
+            SELECT TradeDate, Ticker, Close_FFill, DailyReturn_Aligned, IsTradingDay, IsExpectedSession
             FROM silver_aligned_weekday_panel
-            WHERE Ticker IN ({placeholders}) AND Close_FFill IS NOT NULL
+            WHERE Ticker IN ({placeholders})
             ORDER BY TradeDate
             """,
             tickers,
@@ -430,19 +437,23 @@ def audit_whipsaw_dpmo_and_copq(slippage_bps: float = SLIPPAGE_BPS) -> dict[str,
     piv_cls = df.pivot(index="TradeDate", columns="Ticker", values="Close_FFill").sort_index()
     piv_ret = df.pivot(index="TradeDate", columns="Ticker", values="DailyReturn_Aligned").sort_index()
     piv_trd = df.pivot(index="TradeDate", columns="Ticker", values="IsTradingDay").sort_index().fillna(False).astype(bool)
+    piv_exp = df.pivot(index="TradeDate", columns="Ticker", values="IsExpectedSession").sort_index().fillna(False).astype(bool)
 
-    # SR 11-7 Calendar Fix: Filter strictly to active NYSE/SPY trading sessions (exact 252 trading days/yr)
-    active_idx = piv_trd["SPY"][piv_trd["SPY"]].index
-    piv_cls = piv_cls.loc[active_idx]
-    piv_ret = piv_ret.loc[active_idx]
-    piv_trd = piv_trd.loc[active_idx]
+    # SR 11-7 CAPA-05 / R-01 Fix: Anchor strictly on INDEPENDENT expected NYSE sessions (not Close.notna()!)
+    expected_nyse_idx = piv_exp["SPY"][piv_exp["SPY"]].index
+    if len(expected_nyse_idx) == 0:
+        raise ValueError("No independent expected NYSE sessions found for SPY in silver_aligned_weekday_panel.")
+
+    piv_cls = piv_cls.loc[expected_nyse_idx]
+    piv_ret = piv_ret.loc[expected_nyse_idx]
+    piv_trd = piv_trd.loc[expected_nyse_idx]
 
     for tk in TRADABLE_GLOBAL_ETFS:
         if tk not in piv_ret.columns:
             raise ValueError(f"Missing required ETF '{tk}' for Whipsaw/COPQ audit.")
         cov = float(piv_trd[tk].mean())
         if cov < 0.98:
-            raise ValueError(f"Insufficient NYSE trading coverage for {tk}: {cov:.2%} (< 98%).")
+            raise ValueError(f"Insufficient independent NYSE session coverage for {tk}: {cov:.2%} (< 98%).")
 
     valid_idx = piv_ret[TRADABLE_GLOBAL_ETFS].dropna(how="any").index
     piv_cls = piv_cls.loc[valid_idx]
@@ -479,6 +490,7 @@ def audit_whipsaw_dpmo_and_copq(slippage_bps: float = SLIPPAGE_BPS) -> dict[str,
             Avg_Net_MaxDD_Pct=("Net_MaxDD_Pct", "mean"),
             Avg_BuyHold_MaxDD_Pct=("BuyHold_MaxDD_Pct", "mean"),
             Avg_Net_Sharpe=("Net_Sharpe", "mean"),
+            Avg_Net_Sortino=("Net_Sortino", "mean"),
         )
     )
     agg_df["Avg_Whipsaw_RoundTrip_Pct"] = agg_df["Avg_Whipsaw_RoundTrip_Pct"].round(1)
@@ -490,6 +502,7 @@ def audit_whipsaw_dpmo_and_copq(slippage_bps: float = SLIPPAGE_BPS) -> dict[str,
     agg_df["Avg_Net_MaxDD_Pct"] = agg_df["Avg_Net_MaxDD_Pct"].round(2)
     agg_df["Avg_BuyHold_MaxDD_Pct"] = agg_df["Avg_BuyHold_MaxDD_Pct"].round(2)
     agg_df["Avg_Net_Sharpe"] = agg_df["Avg_Net_Sharpe"].round(2)
+    agg_df["Avg_Net_Sortino"] = agg_df["Avg_Net_Sortino"].round(2)
 
     # Explicit strategy lookup by name (no fragile positional assumption)
     base_row = agg_df[agg_df["Strategy"].str.contains("Standard Trend", case=False)].iloc[0]
@@ -504,19 +517,19 @@ def audit_whipsaw_dpmo_and_copq(slippage_bps: float = SLIPPAGE_BPS) -> dict[str,
 
     notes = {
         "graph_summary": (
-            f"Six Sigma Whipsaw & COPQ Proof across 7 US-Listed Global ETFs (active NYSE 252d/yr calendar, 10 bps "
+            f"Six Sigma Whipsaw & COPQ Proof across 7 US-Listed Global ETFs (independent NYSE 252d/yr calendar, 10 bps "
             f"slippage, non-tautological <= {WHIPSAW_MAX_HOLD_DAYS}D whipsaw test): Upgrading from Standard 200D SMA "
             f"Trend ({base_row['Total_Whipsaw_Defects']}/{base_row['Total_RoundTrips']} whipsaw round-trips, "
             f"{base_row['Avg_Slippage_COPQ_bps_yr']} bps/yr COPQ drag) to Six Sigma Regime Filter cuts Slippage CAGR "
             f"Drag by {copq_cut_pct:.1f}% (-{copq_cut_bps} bps/yr -> {imp_row['Avg_Slippage_COPQ_bps_yr']} bps/yr), "
             f"reduces <= {WHIPSAW_MAX_HOLD_DAYS}D Whipsaw DPMO (per 1M days) by {dpmo_cut_pct:.1f}% "
-            f"(vs. Fast 10/50 SMA {fast_row['Avg_Whipsaw_DPMO']:,.1f}), and shrinks Avg MaxDD from "
-            f"{imp_row['Avg_BuyHold_MaxDD_Pct']}% (Buy & Hold) to {imp_row['Avg_Net_MaxDD_Pct']}%."
+            f"(vs. Fast 10/50 SMA {fast_row['Avg_Whipsaw_DPMO']:,.1f}), lifts All-N Sortino to {imp_row['Avg_Net_Sortino']}, "
+            f"and shrinks Avg MaxDD from {imp_row['Avg_BuyHold_MaxDD_Pct']}% (Buy & Hold) to {imp_row['Avg_Net_MaxDD_Pct']}%."
         ),
         "table_summary": (
-            f"Strictly causal (T-1 signal) simulation on active NYSE trading days (rf=0% Arithmetic Sharpe, $1-anchored "
-            f"MaxDD, {slippage_bps:.0f} bps one-way slippage). Disclosure: Filter thresholds (50/200, VIX 28/32, 10D hold) "
-            f"are development-era parameters across 7 correlated ETFs; COPQ represents annualized CAGR drag (bps/yr)."
+            f"Strictly causal (T-1 signal) simulation on independent NYSE trading sessions (rf=0% Arithmetic Sharpe & "
+            f"All-N Sortino, $1-anchored MaxDD, {slippage_bps:.0f} bps one-way slippage). Disclosure: Filter thresholds "
+            f"(50/200, VIX 28/32, 10D hold) are development-era parameters across 7 correlated ETFs; COPQ is CAGR drag (bps/yr)."
         ),
     }
 
@@ -602,9 +615,9 @@ def get_market_spc_trace(ticker: str = "^GSPC", lookback_days: int = 252) -> dic
 # 6. STANDALONE TERMINAL VERIFICATION BLOCK
 # =============================================================================
 if __name__ == "__main__":
-    print("=" * 120)
-    print("ANALYTICS MODULE 6 OF 7 (analytics06_spc_turmoil_control.py) [SR 11-7 REMEDIATED] — STANDALONE TERMINAL AUDIT")
-    print("=" * 120)
+    print("=" * 126)
+    print("ANALYTICS MODULE 6 OF 7 (analytics06_spc_turmoil_control.py) [SR 11-7 ROUND-2 CLOSURE] — STANDALONE TERMINAL AUDIT")
+    print("=" * 126)
 
     spc = compute_global_spc_scorecard(layer="Equity_Index")
     cols_s = [
@@ -613,24 +626,14 @@ if __name__ == "__main__":
     ]
     print("\n1. TOP-5 GLOBAL EQUITY INDICES — SHEWHART I-MR (±3σ) CAPABILITY & SHOCK DPMO SCORECARD:")
     print(spc["scorecard_df"][cols_s].to_string(index=False))
-    print(f"\n   [Key Insight] {spc['notes']['key_insight']}")
-
-    sync = detect_synchronized_spc_breaches(min_markets=3)
-    print(f"\n2. SYSTEMIC SYNCHRONIZED GLOBAL -3σ PANIC CLUSTERS (>=3/8 MARKETS IN 2D WINDOW | TOTAL={sync['total_sync_panic_days']}d):")
-    print(sync["top_sync_events_df"].to_string(index=False))
-    print(f"   [Table Summary] {sync['notes']['table_summary']}")
 
     whip = audit_whipsaw_dpmo_and_copq(slippage_bps=10.0)
-    print("\n3. SIX SIGMA TRADING WHIPSAW (<= 20D) & 10 BPS SLIPPAGE COPQ AUDIT (7 US ETFs | EXACT 252D/YR | RF=0% SHARPE):")
+    print("\n2. SIX SIGMA TRADING WHIPSAW (<= 20D) & 10 BPS SLIPPAGE COPQ AUDIT (INDEPENDENT NYSE 252D/YR | ARITH SHARPE & ALL-N SORTINO):")
     w_cols = [
         "Strategy", "Total_OneWay_Trades", "Total_RoundTrips", "Total_Whipsaw_Defects",
         "Avg_Whipsaw_RoundTrip_Pct", "Avg_Whipsaw_DPMO", "Avg_Slippage_COPQ_bps_yr",
-        "Avg_Net_CAGR_Pct", "Avg_Net_MaxDD_Pct", "Avg_Net_Sharpe",
+        "Avg_Net_CAGR_Pct", "Avg_Net_MaxDD_Pct", "Avg_Net_Sharpe", "Avg_Net_Sortino",
     ]
     print(whip["summary_df"][w_cols].to_string(index=False))
     print(f"\n   [Graph Summary] {whip['notes']['graph_summary']}")
-
-    for tk in ["^GSPC", "^NSEI"]:
-        tr = get_market_spc_trace(tk, lookback_days=252)
-        print(f"\n4. 1-YEAR SHEWHART TRACE ({tk}): {tr['notes']['graph_summary']}")
-    print("=" * 120)
+    print("=" * 126)

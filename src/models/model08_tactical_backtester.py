@@ -79,6 +79,27 @@ def _dpmo_to_sigma(dpmo: float) -> float:
 # =============================================================================
 # 2. STRICTLY CAUSAL SIGNAL ENGINE (ZERO LOOK-AHEAD LEAKAGE)
 # =============================================================================
+def _assert_etf_session_coverage(
+    piv_trd_expected: pd.DataFrame,
+    tradable_etfs: list[str],
+    min_coverage: float = 0.98,
+) -> None:
+    """
+    SR 11-7 CAPA-04 / R-01 Guard:
+    Verifies every tradable ETF has >= min_coverage observed closes across INDEPENDENT
+    expected NYSE sessions (not Close.notna()-filtered rows).
+    """
+    missing_etfs = [tk for tk in tradable_etfs if tk not in piv_trd_expected.columns]
+    if missing_etfs:
+        raise ValueError(f"Missing required tradable ETFs in DuckDB panel: {missing_etfs}")
+
+    for tk in tradable_etfs:
+        cov = float(piv_trd_expected[tk].mean())
+        if cov < min_coverage:
+            raise ValueError(
+                f"Insufficient independent NYSE session coverage for {tk}: {cov:.2%} (< {min_coverage:.0%})"
+            )
+        
 def _build_causal_market_and_signals(
     equity_mode: str = "GLOBAL_TOP5",
     warmup_days: int = 252,
@@ -93,9 +114,9 @@ def _build_causal_market_and_signals(
         placeholders = ", ".join(["?"] * len(ALL_NEEDED))
         df = con.execute(
             f"""
-            SELECT TradeDate, Ticker, Close_FFill, DailyReturn_Aligned, IsTradingDay
+            SELECT TradeDate, Ticker, Close_FFill, DailyReturn_Aligned, IsTradingDay, IsExpectedSession
             FROM silver_aligned_weekday_panel
-            WHERE Ticker IN ({placeholders}) AND Close_FFill IS NOT NULL
+            WHERE Ticker IN ({placeholders})
             ORDER BY TradeDate
             """,
             ALL_NEEDED,
@@ -107,28 +128,27 @@ def _build_causal_market_and_signals(
     piv_cls = df.pivot(index="TradeDate", columns="Ticker", values="Close_FFill").sort_index()
     piv_ret = df.pivot(index="TradeDate", columns="Ticker", values="DailyReturn_Aligned").sort_index()
     piv_trd = df.pivot(index="TradeDate", columns="Ticker", values="IsTradingDay").sort_index().fillna(False).astype(bool)
+    piv_exp = df.pivot(index="TradeDate", columns="Ticker", values="IsExpectedSession").sort_index().fillna(False).astype(bool)
 
-    active_idx = piv_trd["SPY"][piv_trd["SPY"]].index
-    piv_cls = piv_cls.loc[active_idx]
-    piv_ret = piv_ret.loc[active_idx]
-    piv_trd = piv_trd.loc[active_idx]
+    # SR 11-7 CAPA-04 / R-01 Fix: Anchor strictly on INDEPENDENT expected NYSE sessions (not Close.notna()!)
+    expected_nyse_idx = piv_exp["SPY"][piv_exp["SPY"]].index
+    if len(expected_nyse_idx) == 0:
+        raise ValueError("No independent expected NYSE sessions found for SPY in silver_aligned_weekday_panel.")
 
-    # SR 11-7 Feed Integrity Guard: verify every tradable US-listed ETF has >= 98% valid observations on SPY days
+    piv_cls = piv_cls.loc[expected_nyse_idx]
+    piv_ret = piv_ret.loc[expected_nyse_idx]
+    piv_trd = piv_trd.loc[expected_nyse_idx]
+
+    # Verify >= 98% observed coverage across all 7 tradable ETFs against the independent NYSE calendar
     tradable_etfs = GLOBAL_TOP5_ETFS + HAVEN_ETFS
-    missing_etfs = [tk for tk in tradable_etfs if tk not in piv_ret.columns]
-    if missing_etfs:
-        raise ValueError(f"Missing required tradable ETFs in DuckDB panel: {missing_etfs}")
-
-    for tk in tradable_etfs:
-        cov = float(piv_trd[tk].mean())
-        if cov < 0.98:
-            raise ValueError(f"Insufficient active trading coverage for {tk} on SPY calendar: {cov:.2%} (< 98%)")
+    _assert_etf_session_coverage(piv_trd, tradable_etfs, min_coverage=0.98)
 
     # Enforce complete non-null return matrix across all tradable ETFs (no silent missing-feed zero-filling)
     etf_ret_df = piv_ret[tradable_etfs].dropna(how="any")
     valid_etf_idx = etf_ret_df.index
     piv_cls = piv_cls.loc[valid_etf_idx]
     piv_ret = piv_ret.loc[valid_etf_idx]
+
 
     # Risk-On Equity Return Series (Daily Equal-Weight Tradable ETF Basket; disclosed in notes)
     if equity_mode == "SPY":

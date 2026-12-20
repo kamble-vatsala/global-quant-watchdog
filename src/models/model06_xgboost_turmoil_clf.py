@@ -103,9 +103,9 @@ def _build_supervised_dataset(horizon_days: int = 20) -> tuple[pd.DataFrame, pd.
         placeholders = ", ".join(["?"] * len(REQUIRED_TICKERS))
         df = con.execute(
             f"""
-            SELECT TradeDate, Ticker, Close_FFill, DailyReturn_Aligned, IsTradingDay
+            SELECT TradeDate, Ticker, Close_FFill, DailyReturn_Aligned, IsTradingDay, IsExpectedSession
             FROM silver_aligned_weekday_panel
-            WHERE Ticker IN ({placeholders}) AND Close_FFill IS NOT NULL
+            WHERE Ticker IN ({placeholders})
             ORDER BY TradeDate
             """,
             REQUIRED_TICKERS,
@@ -117,24 +117,30 @@ def _build_supervised_dataset(horizon_days: int = 20) -> tuple[pd.DataFrame, pd.
     piv_cls = df.pivot(index="TradeDate", columns="Ticker", values="Close_FFill").sort_index()
     piv_ret = df.pivot(index="TradeDate", columns="Ticker", values="DailyReturn_Aligned").sort_index()
     piv_trd = df.pivot(index="TradeDate", columns="Ticker", values="IsTradingDay").sort_index().fillna(False).astype(bool)
+    piv_exp = df.pivot(index="TradeDate", columns="Ticker", values="IsExpectedSession").sort_index().fillna(False).astype(bool)
 
-    active_idx = piv_trd["SPY"][piv_trd["SPY"]].index
-    piv_cls = piv_cls.loc[active_idx]
-    piv_ret = piv_ret.loc[active_idx]
-    piv_trd = piv_trd.loc[active_idx]
+    # SR 11-7 R-01 & R-02 Fix: Anchor on INDEPENDENT expected NYSE sessions and capture
+    # latest_expected_nyse_dt BEFORE any dropna() filtering so missing ETFs cannot move the target backward!
+    expected_nyse_idx = piv_exp["SPY"][piv_exp["SPY"]].index
+    if len(expected_nyse_idx) == 0:
+        raise ValueError("No independent expected NYSE sessions found for SPY in silver_aligned_weekday_panel.")
+    latest_market_dt = pd.Timestamp(expected_nyse_idx[-1])
 
-    # SR 11-7 Feed Integrity Guard: verify >= 98% active SPY-calendar coverage across all 5 composite ETFs
+    piv_cls = piv_cls.loc[expected_nyse_idx]
+    piv_ret = piv_ret.loc[expected_nyse_idx]
+    piv_trd = piv_trd.loc[expected_nyse_idx]
+
+    # SR 11-7 Feed Integrity Guard: verify >= 98% observed coverage against independent expected NYSE sessions
     for tk in GLOBAL_SYNC_ETFS:
         if tk not in piv_ret.columns:
             raise ValueError(f"Missing required composite ETF '{tk}' in DuckDB panel.")
         cov = float(piv_trd[tk].mean())
         if cov < 0.98:
-            raise ValueError(f"Insufficient SPY-calendar trading coverage for {tk}: {cov:.2%} (< 98%).")
+            raise ValueError(f"Insufficient independent NYSE session coverage for {tk}: {cov:.2%} (< 98%).")
 
     # Enforce complete 5/5 non-null ETF return rows (zero silent reweighting or fillna(0.0)!)
     etf_ret_df = piv_ret[GLOBAL_SYNC_ETFS].dropna(how="any")
     valid_etf_idx = etf_ret_df.index
-    latest_market_dt = pd.Timestamp(valid_etf_idx[-1])
 
     piv_cls = piv_cls.loc[valid_etf_idx]
     piv_ret = piv_ret.loc[valid_etf_idx]
@@ -289,6 +295,21 @@ def _build_calibration_table(probs: np.ndarray, y_true: np.ndarray) -> tuple[pd.
 # =============================================================================
 # 4. MASTER PURGED WALK-FORWARD 4-MODEL BENCHMARK & TREESHAP ENGINE
 # =============================================================================
+def _assert_live_freshness(
+    latest_feature_dt: pd.Timestamp,
+    latest_expected_nyse_dt: pd.Timestamp,
+) -> None:
+    """
+    SR 11-7 R-02 Independent Freshness Guard:
+    Fails loudly if the latest complete feature row lags behind the independent expected NYSE session.
+    """
+    if pd.Timestamp(latest_feature_dt) != pd.Timestamp(latest_expected_nyse_dt):
+        raise ValueError(
+            f"Model 6 live feature staleness detected: latest complete feature row is "
+            f"{pd.Timestamp(latest_feature_dt).date()}, but independent latest expected NYSE session is "
+            f"{pd.Timestamp(latest_expected_nyse_dt).date()} (missing latest-session ETF or macro feature)."
+        )
+
 def run_xgboost_turmoil_classifier(
     horizon_days: int = 20,
     oos_start_year: int = 2020,
@@ -311,11 +332,8 @@ def run_xgboost_turmoil_classifier(
     vol20_col_idx = FEATURE_COLS.index("Global_Vol20D")
 
     # SR 11-7 Freshness Guard: latest complete feature row must match latest active NYSE market close
-    if pd.Timestamp(X_df.index[-1]) != latest_market_dt:
-        raise ValueError(
-            f"Model 6 live feature staleness detected: latest complete feature row is {X_df.index[-1].date()}, "
-            f"but latest active market close is {latest_market_dt.date()}."
-        )
+    # SR 11-7 R-02 Freshness Guard: compare latest complete feature row vs INDEPENDENT expected NYSE session
+    _assert_live_freshness(pd.Timestamp(X_df.index[-1]), latest_market_dt)
 
     matured_mask = y_s.notna()
     X_mat_df = X_df.loc[matured_mask]
