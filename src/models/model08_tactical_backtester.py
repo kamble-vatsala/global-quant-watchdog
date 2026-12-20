@@ -1,26 +1,24 @@
 """
 Project 2B: Global Top-5 Markets Quant & Turmoil Watchdog
-Phase B — Model 8 of 9 (One Model = One File):
+Phase B — Model 8 of 9 (One Model = One File) [SR 11-7 Remediated]:
 Regime-Filtered Global Tactical Allocation & Adaptive Safe-Haven Backtester (Net of 10 bps Slippage)
 
 Reads strictly from data/global_quant_lakehouse.duckdb (read-only):
-  - Tradable Synchronous 4:00 PM ET ETF Universe (Zero Untradable Spot Indices!):
-      * Risk-On Global Top-5 Basket (20% each) : SPY (US), VGK (Europe), EWJ (Japan), FXI (China), INDA (India)
-      * Adaptive Safe-Haven Shield Candidates  : GLD (Gold ETF), TLT (20Y+ US Treasury ETF), Pure Cash (0.0% floor)
+  - Tradable Synchronous 4:00 PM ET ETF Universe (Zero Untradable Spot Indices):
+      * Risk-On Global Top-5 Basket (20% daily equal-weight) : SPY (US), VGK (Europe), EWJ (Japan), FXI (China), INDA (India)
+      * Adaptive Safe-Haven Shield Candidates                : GLD (Gold ETF), TLT (20Y+ US Treasury ETF), Cash (0.0% floor)
       * Also supports single-market backtesting via `equity_mode` in {'GLOBAL_TOP5', 'SPY', 'INDA'}.
-  - Strictly Causal Anti-Leakage Architecture:
-      * Expanding Ledoit-Wolf Mahalanobis Turbulence (refit quarterly strictly on history < t) +
-        VIX Level/252D Z-Score + Equity 50D/200D Trend & Vol Breakout -> Composite Stress Score (0–100)
-      * 10-Day Cooldown Hysteresis (with Emergency Crash Override) to crush Whipsaw DPMO & COPQ
-      * STRICT EXECUTION LAG: applied_weights[t] = target_weights[t-1] (zero look-ahead leakage!)
-      * Exact One-Way Slippage Accounting: 10 bps (0.10%) charged on EVERY traded ETF buy/sell notional leg
-        (Cash leg = 0 bps; Equity->GLD full switch = 20 bps round-trip; Equity->Cash = 10 bps).
-  - Deliverables:
-      1. 6-Strategy Full-Period (2016–2026) & Recent OOS (2022–2026) Leaderboard (Net of 10 bps)
-      2. Six Sigma Whipsaw DPMO, Sigma Level & Slippage COPQ (bps/yr) Audit
-      3. Execution Fee Stress-Test (0 bps, 10 bps, 25 bps, 50 bps)
-      4. Crisis-by-Crisis Survival Comparison (2020 COVID, 2022 Rates, 2024 Yen, 2025–2026 Macro)
-      5. Live Target Allocation Weights & Tactical Regime Brief as of Latest Close
+  - SR 11-7 Remediated Accounting & Causality Controls:
+      * Expanding Ledoit-Wolf Mahalanobis Turbulence (refit quarterly strictly on history < t, zero leading zero-fill)
+      * Strict Day-0 Cash Initialization: applied_weights[0] = [0, 0, 0, 1] (no .bfill() boundary look-ahead);
+        Day t >= 1 executes target_weights[t - 1] with realistic initial entry slippage on Day 1.
+      * Exact One-Way ETF Slippage: 10 bps charged on every traded ETF buy/sell notional leg (Cash leg = 0 bps).
+      * Textbook Arithmetic Sharpe & All-N Downside-Deviation Sortino using rf = 0.0% (consistent with 0.0% Cash floor).
+      * Initial-Capital-Anchored Drawdown (includes $100 start peak in full & sub-period slices).
+      * Non-Tautological Whipsaw Audit: 10-day cooldown tested against <= 20-day losing reversals, reporting both
+        Whipsaw Cycle Rate (%) per defensive round-trip and Whipsaws per Million Evaluated Trading Days.
+      * Calendar-Month Safe-Haven Trend Refresh (eliminates i % 21 start-date path dependence).
+      * Transparent Disclosure: Rule thresholds reflect development-era research (not an untouched post-2026 holdout).
 """
 
 from __future__ import annotations
@@ -48,15 +46,20 @@ CORE_TURB_ASSETS = [
 ]
 ALL_NEEDED = list(dict.fromkeys(GLOBAL_TOP5_ETFS + HAVEN_ETFS + CORE_TURB_ASSETS + ["^VIX"]))
 
-RISK_FREE_ANNUAL = 0.0425
+# Option 1 (SR 11-7 Accounting Consistency): Cash earns 0.0% floor inside simulation, so rf = 0.0%
+# (pure excess return over Cash; avoids distorting 2016–2021 zero-rate history with a static 4.25% rate).
+RISK_FREE_ANNUAL = 0.0
 DEFAULT_SLIPPAGE_BPS = 10.0
-WHIPSAW_MAX_HOLD_DAYS = 10
 
-CRISIS_WINDOWS: list[tuple[str, str, str]] = [
+# Non-tautological whipsaw yardstick: 10-day cooldown is genuinely stress-tested against <= 20D (~1 month) losing reversals
+WHIPSAW_MAX_HOLD_DAYS = 20
+
+# Dynamic end date (None = runs cleanly through the latest live close in the lakehouse)
+CRISIS_WINDOWS: list[tuple[str, str, str | None]] = [
     ("2020 COVID Crash", "2020-02-19", "2020-05-31"),
     ("2022 Inflation & Rates", "2022-01-03", "2022-10-31"),
     ("Aug 2024 Yen Unwind", "2024-07-10", "2024-09-15"),
-    ("2025–2026 Macro Shock", "2025-01-02", "2026-12-09"),
+    ("2025–2026 Macro Regime", "2025-01-02", None),
 ]
 
 
@@ -82,8 +85,8 @@ def _build_causal_market_and_signals(
     lw_refit_step: int = 63,
 ) -> pd.DataFrame:
     """
-    Loads active US trading days (synchronous 4:00 PM ET clock) and engineers strictly causal
-    day-t market returns and composite global turmoil scores (all using history <= t ONLY).
+    Loads active US trading days (synchronous 4:00 PM ET clock) with strict ETF feed coverage
+    guards and engineers strictly causal day-t market returns & composite global turmoil scores.
     """
     con = _get_conn()
     try:
@@ -103,39 +106,59 @@ def _build_causal_market_and_signals(
     df["TradeDate"] = pd.to_datetime(df["TradeDate"])
     piv_cls = df.pivot(index="TradeDate", columns="Ticker", values="Close_FFill").sort_index()
     piv_ret = df.pivot(index="TradeDate", columns="Ticker", values="DailyReturn_Aligned").sort_index()
-    piv_trd = df.pivot(index="TradeDate", columns="Ticker", values="IsTradingDay").sort_index().astype(bool)
+    piv_trd = df.pivot(index="TradeDate", columns="Ticker", values="IsTradingDay").sort_index().fillna(False).astype(bool)
 
     active_idx = piv_trd["SPY"][piv_trd["SPY"]].index
     piv_cls = piv_cls.loc[active_idx]
     piv_ret = piv_ret.loc[active_idx]
+    piv_trd = piv_trd.loc[active_idx]
 
-    # Risk-On Equity Return Series (Tradable ETF Basket)
+    # SR 11-7 Feed Integrity Guard: verify every tradable US-listed ETF has >= 98% valid observations on SPY days
+    tradable_etfs = GLOBAL_TOP5_ETFS + HAVEN_ETFS
+    missing_etfs = [tk for tk in tradable_etfs if tk not in piv_ret.columns]
+    if missing_etfs:
+        raise ValueError(f"Missing required tradable ETFs in DuckDB panel: {missing_etfs}")
+
+    for tk in tradable_etfs:
+        cov = float(piv_trd[tk].mean())
+        if cov < 0.98:
+            raise ValueError(f"Insufficient active trading coverage for {tk} on SPY calendar: {cov:.2%} (< 98%)")
+
+    # Enforce complete non-null return matrix across all tradable ETFs (no silent missing-feed zero-filling)
+    etf_ret_df = piv_ret[tradable_etfs].dropna(how="any")
+    valid_etf_idx = etf_ret_df.index
+    piv_cls = piv_cls.loc[valid_etf_idx]
+    piv_ret = piv_ret.loc[valid_etf_idx]
+
+    # Risk-On Equity Return Series (Daily Equal-Weight Tradable ETF Basket; disclosed in notes)
     if equity_mode == "SPY":
-        eq_ret = piv_ret["SPY"].fillna(0.0)
+        eq_ret = piv_ret["SPY"]
     elif equity_mode == "INDA":
-        eq_ret = piv_ret["INDA"].fillna(0.0)
+        eq_ret = piv_ret["INDA"]
     else:
-        eq_ret = piv_ret[GLOBAL_TOP5_ETFS].mean(axis=1).fillna(0.0)
+        eq_ret = piv_ret[GLOBAL_TOP5_ETFS].mean(axis=1)
 
     eq_idx = 100.0 * (1.0 + eq_ret).cumprod()
-    spy_ret = piv_ret["SPY"].fillna(0.0)
-    gld_ret = piv_ret["GLD"].fillna(0.0)
-    tlt_ret = piv_ret["TLT"].fillna(0.0)
+    spy_ret = piv_ret["SPY"]
+    gld_ret = piv_ret["GLD"]
+    tlt_ret = piv_ret["TLT"]
 
-    # Safe-Haven Trend Gates (Strictly Causal 100-day SMA -> avoids holding falling bonds in 2022!)
+    # Safe-Haven Trend Gates (Strictly Causal 100-day SMA -> avoids holding falling bonds during rate shocks)
     gld_sma100 = piv_cls["GLD"].rolling(100, min_periods=80).mean()
     tlt_sma100 = piv_cls["TLT"].rolling(100, min_periods=80).mean()
     gld_uptrend = (piv_cls["GLD"] > gld_sma100).fillna(False).astype(bool)
     tlt_uptrend = (piv_cls["TLT"] > tlt_sma100).fillna(False).astype(bool)
 
     # Pillar A: Strictly Causal Expanding Ledoit-Wolf Mahalanobis Turbulence (2D moves, refit quarterly on < t)
-    turb_feat = pd.DataFrame(index=active_idx)
+    turb_feat = pd.DataFrame(index=valid_etf_idx)
     for tk in CORE_TURB_ASSETS:
         if tk == "^TNX":
             turb_feat[tk] = piv_cls[tk] - piv_cls[tk].shift(2)
         else:
             turb_feat[tk] = (piv_cls[tk] / piv_cls[tk].shift(2)) - 1.0
-    turb_feat = turb_feat.fillna(0.0)
+
+    # Drop leading/incomplete rows instead of silently zero-filling covariance inputs
+    valid_turb_mask = turb_feat.notna().all(axis=1).to_numpy(dtype=bool)
     X_t = turb_feat.to_numpy(dtype=np.float64)
     n_all, n_dim = X_t.shape
 
@@ -143,22 +166,27 @@ def _build_causal_market_and_signals(
     mu_h = np.zeros(n_dim)
     sd_h = np.ones(n_dim)
     r_inv = np.eye(n_dim)
+    has_fit = False
 
     for i in range(warmup_days, n_all):
-        if (i == warmup_days) or ((i - warmup_days) % lw_refit_step == 0):
-            hist = X_t[2:i]  # strictly < i
-            mu_h = np.mean(hist, axis=0)
-            sd_h = np.std(hist, axis=0, ddof=1)
-            sd_h = np.where(sd_h < 1e-10, 1.0, sd_h)
-            z_h = (hist - mu_h) / sd_h
-            r_lw = LedoitWolf(assume_centered=True).fit(z_h).covariance_
-            r_inv = np.linalg.pinv(r_lw)
+        if (not has_fit) or ((i - warmup_days) % lw_refit_step == 0):
+            hist_mask = valid_turb_mask[:i]
+            hist = X_t[:i][hist_mask]  # strictly < i and strictly finite
+            if len(hist) >= 120:
+                mu_h = np.mean(hist, axis=0)
+                sd_h = np.std(hist, axis=0, ddof=1)
+                sd_h = np.where(sd_h < 1e-10, 1.0, sd_h)
+                z_h = (hist - mu_h) / sd_h
+                r_lw = LedoitWolf(assume_centered=True).fit(z_h).covariance_
+                r_inv = np.linalg.pinv(r_lw)
+                has_fit = True
 
-        z_i = (X_t[i] - mu_h) / sd_h
-        d_raw[i] = max(float(z_i @ r_inv @ z_i) / n_dim, 0.0)
+        if has_fit and valid_turb_mask[i]:
+            z_i = (X_t[i] - mu_h) / sd_h
+            d_raw[i] = max(float(z_i @ r_inv @ z_i) / n_dim, 0.0)
 
     # Causal expanding percentile of 5-day smoothed turbulence (data <= t only)
-    d_ma5 = pd.Series(d_raw, index=active_idx).rolling(5, min_periods=2).mean().to_numpy(dtype=np.float64)
+    d_ma5 = pd.Series(d_raw, index=valid_etf_idx).rolling(5, min_periods=2).mean().to_numpy(dtype=np.float64)
     turb_pct = np.full(n_all, np.nan)
     for i in range(warmup_days + 20, n_all):
         prev_valid = d_ma5[warmup_days:i]
@@ -183,12 +211,12 @@ def _build_causal_market_and_signals(
     trend_pillar = np.clip(below_200 + below_50 + vol_stress, 0.0, 100.0)
 
     # Composite Global Turmoil Risk Score (0–100, strictly causal at Close of Day t)
-    turb_s = pd.Series(turb_pct, index=active_idx)
+    turb_s = pd.Series(turb_pct, index=valid_etf_idx)
     composite_score = (0.35 * turb_s + 0.35 * vix_pillar + 0.30 * trend_pillar).clip(0.0, 100.0)
 
     panel = pd.DataFrame(
         {
-            "TradeDate": active_idx,
+            "TradeDate": valid_etf_idx,
             "Eq_Ret": eq_ret.to_numpy(dtype=np.float64),
             "SPY_Ret": spy_ret.to_numpy(dtype=np.float64),
             "GLD_Ret": gld_ret.to_numpy(dtype=np.float64),
@@ -208,14 +236,15 @@ def _build_causal_market_and_signals(
 # =============================================================================
 # 3. PORTFOLIO ALLOCATION GENERATORS & EXACT ONE-WAY SLIPPAGE SIMULATOR
 # =============================================================================
-def _generate_strategy_target_weights(panel: pd.DataFrame) -> dict[str, pd.DataFrame]:
+def _generate_strategy_target_weights(panel: pd.DataFrame) -> dict[str, Any]:
     """
     Generates strictly causal end-of-day target weights [w_Eq, w_GLD, w_TLT, w_Cash]
-    for all 6 benchmark & tactical strategies (summing to 1.00 every day).
-    Execution lag (shift by 1 day) is applied inside `_simulate_portfolio()`.
+    for all benchmark & tactical strategies (summing to 1.00 every day).
+    Strict T-1 execution lag + Day-0 Cash initialization are enforced in `_simulate_portfolio()`.
     """
     n = len(panel)
-    dates = panel["TradeDate"]
+    dates = pd.to_datetime(panel["TradeDate"])
+    months = dates.dt.month.to_numpy()
     vix = panel["VIX"].to_numpy(dtype=np.float64)
     turb = panel["Turb_Pct"].to_numpy(dtype=np.float64)
     comp = panel["Composite_Turmoil_Score"].to_numpy(dtype=np.float64)
@@ -234,7 +263,7 @@ def _generate_strategy_target_weights(panel: pd.DataFrame) -> dict[str, pd.DataF
     w_6040[:, 0] = 0.60
     w_6040[:, 2] = 0.40
 
-    # 3. Naive Uncontrolled VIX > 20 -> Cash Switch (Zero Cooldown — exposes Whipsaw COPQ!)
+    # 3. Naive Uncontrolled VIX > 20 -> Cash Switch (Zero Cooldown — exposes Whipsaw COPQ)
     w_naive = np.zeros((n, 4))
     for i in range(n):
         if vix[i] < 20.0:
@@ -243,7 +272,7 @@ def _generate_strategy_target_weights(panel: pd.DataFrame) -> dict[str, pd.DataF
             w_naive[i, 3] = 1.0
 
     # Shared Six Sigma Regime State Machine with 10-Day Cooldown Hysteresis + Emergency Crash Override
-    # State 0 = GREEN (Risk-On: 100% Eq), State 1 = AMBER (Caution: 50% Eq / 50% Shield), State 2 = RED (Turmoil: 0% Eq / 100% Shield)
+    # State 0 = GREEN (100% Eq), State 1 = AMBER (50% Eq / 50% Shield), State 2 = RED (0% Eq / 100% Shield)
     states = np.zeros(n, dtype=int)
     curr_state = 0 if comp[0] < 52.0 else (1 if comp[0] < 72.0 else 2)
     days_held = 10
@@ -277,10 +306,9 @@ def _generate_strategy_target_weights(panel: pd.DataFrame) -> dict[str, pd.DataF
         w_cash_shield[i, 3] = 1.0 - eq_alloc
 
     # 5. Flagship: Regime-Filtered + 10D Cooldown -> Adaptive Trend-Gated Safe Havens (GLD / TLT / Cash)
-    #    Only rotates defensive sleeve into GLD or TLT if that safe haven is trading ABOVE its 100D SMA!
-    #    Re-evaluates safe-haven trend split strictly when regime changes OR monthly (every 21d) to prevent churn.
+    #    Refreshes safe-haven trend split strictly on regime change OR calendar month change (zero start-date path dependence).
     w_adaptive = np.zeros((n, 4))
-    prev_def_split = (0.0, 0.0, 1.0)  # (gld_share, tlt_share, cash_share) of defensive sleeve
+    prev_def_split = (0.0, 0.0, 1.0)
     for i in range(n):
         st = states[i]
         eq_alloc = 1.0 if st == 0 else (0.50 if st == 1 else 0.0)
@@ -289,13 +317,13 @@ def _generate_strategy_target_weights(panel: pd.DataFrame) -> dict[str, pd.DataF
         if def_alloc <= 0.0:
             w_adaptive[i, 0] = 1.0
         else:
-            # Refresh safe-haven trend selection on regime transition or every 21 trading days
             regime_changed = (i == 0) or (states[i] != states[i - 1])
-            if regime_changed or (i % 21 == 0):
+            month_changed = (i > 0) and (months[i] != months[i - 1])
+            if regime_changed or month_changed:
                 if gld_up[i] and tlt_up[i]:
                     prev_def_split = (0.50, 0.50, 0.00)  # Deflation panic (both Gold & Bonds rallying)
                 elif gld_up[i] and not tlt_up[i]:
-                    prev_def_split = (0.60, 0.00, 0.40)  # Inflation / rate-hike shock (avoid falling TLT!)
+                    prev_def_split = (0.60, 0.00, 0.40)  # Inflation / rate-hike shock (avoid falling TLT)
                 elif (not gld_up[i]) and tlt_up[i]:
                     prev_def_split = (0.00, 0.60, 0.40)  # Disinflation bond bid
                 else:
@@ -327,8 +355,12 @@ def _simulate_portfolio(
     use_spy_only: bool = False,
 ) -> dict[str, Any]:
     """
-    Executes exact daily portfolio simulation with STRICT T-1 execution lag, weight drift
-    tracking, and exact one-way ETF notional slippage (Cash leg incurs 0 bps slippage).
+    Executes exact daily portfolio simulation with:
+      - STRICT Day-0 Cash initialization (NO .bfill() boundary look-ahead!)
+      - STRICT T-1 execution lag on all days t >= 1 (applied_w[t] decided at close of t-1)
+      - Realistic initial entry slippage on Day 1 + exact one-way ETF notional slippage on every trade
+      - Textbook Arithmetic Sharpe, All-N Downside-Deviation Sortino (rf = 0.0%), and $100-anchored MaxDD
+      - Non-tautological <= 20-day Whipsaw Audit (both cycle rate % and per-million-days DPMO)
     """
     n = len(panel)
     eq_r = panel["SPY_Ret"].to_numpy(dtype=np.float64) if use_spy_only else panel["Eq_Ret"].to_numpy(dtype=np.float64)
@@ -337,46 +369,53 @@ def _simulate_portfolio(
     cash_r = np.zeros(n, dtype=np.float64)
     R = np.column_stack([eq_r, gld_r, tlt_r, cash_r])
 
-    # STRICT ANTI-LEAKAGE: Day t's target weights come strictly from Day t-1's close signal!
-    W_tgt = target_w_df.shift(1).bfill().to_numpy(dtype=np.float64)
+    # STRICT ANTI-LEAKAGE: Day 0 starts in 100% Cash (zero look-ahead!); Day t >= 1 uses target_w[t - 1]
+    W_tgt = target_w_df.shift(1).to_numpy(dtype=np.float64, copy=True)
+    W_tgt[0] = np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float64)
+
     dates = pd.to_datetime(panel["TradeDate"])
     months = dates.dt.month.to_numpy()
 
     cost_rate = slippage_bps / 10000.0
     gross_rets = np.zeros(n, dtype=np.float64)
     net_rets = np.zeros(n, dtype=np.float64)
-    etf_turnover = np.zeros(n, dtype=np.float64)  # Sum of |delta weight| across traded ETF legs (cols 0,1,2)
+    etf_traded_notional = np.zeros(n, dtype=np.float64)  # Sum of |delta w| on ETF legs (0,1,2) for slippage
+    one_way_turnover = np.zeros(n, dtype=np.float64)     # Conventional one-way portfolio turnover = 0.5 * sum(|delta w|)
     eq_weight_hist = np.zeros(n, dtype=np.float64)
 
-    curr_w = W_tgt[0].copy()
+    curr_w = np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float64)
     rebal_events = 0
 
     for i in range(n):
         des_w = W_tgt[i]
         should_rebal = False
         if i == 0:
-            should_rebal = False
+            should_rebal = False  # Day 0 sits cleanly in Cash until Day 0 close signal is observed
+        elif i == 1:
+            should_rebal = True   # Deploy initial capital on Day 1 using Day 0 close signal (pays initial entry cost)
         elif monthly_rebal_only:
             should_rebal = months[i] != months[i - 1]
         else:
-            # Rebalance whenever target strategy weights change materially (> 1% shift)
             prev_des = W_tgt[i - 1]
             if np.max(np.abs(des_w - prev_des)) > 0.01:
                 should_rebal = True
 
-        traded_notional = 0.0
+        traded_etf = 0.0
+        ow_turn = 0.0
         if should_rebal:
             # Exact one-way slippage charged ONLY on traded ETF legs (Eq, GLD, TLT; Cash leg = 0 bps)
-            traded_notional = float(np.sum(np.abs(des_w[:3] - curr_w[:3])))
+            traded_etf = float(np.sum(np.abs(des_w[:3] - curr_w[:3])))
+            ow_turn = 0.5 * float(np.sum(np.abs(des_w - curr_w)))
             curr_w = des_w.copy()
-            if traded_notional > 0.02:
+            if traded_etf > 0.02:
                 rebal_events += 1
 
         eq_weight_hist[i] = curr_w[0]
-        etf_turnover[i] = traded_notional
+        etf_traded_notional[i] = traded_etf
+        one_way_turnover[i] = ow_turn
 
         g_r = float(np.dot(curr_w, R[i]))
-        tx_cost = traded_notional * cost_rate
+        tx_cost = traded_etf * cost_rate
         n_r = g_r - tx_cost
 
         gross_rets[i] = g_r
@@ -389,17 +428,24 @@ def _simulate_portfolio(
 
     gross_curve = 100.0 * np.cumprod(1.0 + gross_rets)
     net_curve = 100.0 * np.cumprod(1.0 + net_rets)
-    dd_curve = ((net_curve / np.maximum.accumulate(net_curve)) - 1.0) * 100.0
 
-    # Whipsaw Defect Audit: Equity de-risking event (eq_w drops) that reverses back up within <=10d at a net loss vs holding
+    # SR 11-7 Fix: Anchor running peak at initial $100.0 capital so Day-1 losses are never masked
+    wealth_with_start = np.concatenate(([100.0], net_curve))
+    running_peak_full = np.maximum.accumulate(wealth_with_start)
+    dd_curve = ((net_curve / running_peak_full[1:]) - 1.0) * 100.0
+
+    # Non-Tautological Whipsaw Audit (<= 20 trading days vs 10-day cooldown)
+    # Counts defensive de-risking cycles where re-entering within <= 20 trading days underperformed holding Equity
+    defensive_cycles = 0
     whipsaws = 0
     in_defensive = False
     exit_idx = 0
-    for i in range(1, n):
+    for i in range(2, n):  # Start at i=2 to ignore initial Day-1 cash-to-equity deployment
         if (eq_weight_hist[i] < eq_weight_hist[i - 1] - 0.10) and not in_defensive:
             in_defensive = True
             exit_idx = i
         elif (eq_weight_hist[i] > eq_weight_hist[i - 1] + 0.10) and in_defensive:
+            defensive_cycles += 1
             hold_len = i - exit_idx
             strat_seg = float(np.prod(1.0 + net_rets[exit_idx : i + 1]) - 1.0)
             eq_seg = float(np.prod(1.0 + eq_r[exit_idx : i + 1]) - 1.0)
@@ -407,21 +453,34 @@ def _simulate_portfolio(
                 whipsaws += 1
             in_defensive = False
 
-    years = n / 252.0
+    # Evaluate active performance over invested days (exclude Day-0 cash warmup from return stats)
+    eval_gross = gross_rets[1:]
+    eval_net = net_rets[1:]
+    n_eval = len(eval_net)
+    years = n_eval / 252.0
+
     gross_cagr = ((gross_curve[-1] / 100.0) ** (1.0 / years) - 1.0) * 100.0
     net_cagr = ((net_curve[-1] / 100.0) ** (1.0 / years) - 1.0) * 100.0
-    ann_vol = float(np.std(net_rets, ddof=1) * np.sqrt(252.0) * 100.0)
-    sharpe = ((net_cagr / 100.0) - RISK_FREE_ANNUAL) / max(ann_vol / 100.0, 1e-6)
 
-    neg_r = net_rets[net_rets < 0.0]
-    down_dev = float(np.sqrt(np.mean(neg_r ** 2)) * np.sqrt(252.0)) if len(neg_r) > 5 else np.nan
-    sortino = ((net_cagr / 100.0) - RISK_FREE_ANNUAL) / down_dev if (np.isfinite(down_dev) and down_dev > 1e-6) else 0.0
+    # Textbook Arithmetic Sharpe (excess daily return over rf_daily = 0.0)
+    rf_daily = RISK_FREE_ANNUAL / 252.0
+    ex_r = eval_net - rf_daily
+    ann_arith_excess = float(np.mean(ex_r) * 252.0)
+    ann_vol_dec = float(np.std(eval_net, ddof=1) * np.sqrt(252.0))
+    ann_vol = ann_vol_dec * 100.0
+    sharpe = ann_arith_excess / max(ann_vol_dec, 1e-6)
+
+    # Textbook All-N Downside-Deviation Sortino (MAR = rf_daily = 0.0 across ALL N days)
+    downside_diff = np.minimum(ex_r, 0.0)
+    down_dev = float(np.sqrt(np.mean(downside_diff ** 2)) * np.sqrt(252.0))
+    sortino = ann_arith_excess / down_dev if (np.isfinite(down_dev) and down_dev > 1e-6) else 0.0
 
     max_dd = float(np.min(dd_curve))
     calmar = net_cagr / abs(max_dd) if max_dd < -0.5 else 0.0
-    whipsaw_dpmo = (whipsaws / max(n, 1)) * 1_000_000.0
-    copq_bps_yr = (gross_cagr - net_cagr) * 100.0
-    ann_turnover_pct = (float(np.sum(etf_turnover)) / years) * 100.0
+    whipsaw_dpmo = (whipsaws / max(n_eval, 1)) * 1_000_000.0
+    whipsaw_cycle_pct = (whipsaws / defensive_cycles) * 100.0 if defensive_cycles > 0 else 0.0
+    copq_bps_yr = (gross_cagr - net_cagr) * 100.0  # Annualized CAGR drag in bps/yr
+    ann_turnover_pct = (float(np.sum(one_way_turnover[1:])) / years) * 100.0
 
     metrics = {
         "Gross_CAGR_Pct": round(gross_cagr, 2),
@@ -434,10 +493,12 @@ def _simulate_portfolio(
         "Calmar": round(calmar, 2),
         "Rebal_Trades": rebal_events,
         "Ann_Turnover_Pct": round(ann_turnover_pct, 1),
+        "Defensive_Cycles": defensive_cycles,
         "Whipsaw_Defects": whipsaws,
+        "Whipsaw_Cycle_Pct": round(whipsaw_cycle_pct, 1),
         "Whipsaw_DPMO": round(whipsaw_dpmo, 1),
         "Whipsaw_Sigma": _dpmo_to_sigma(whipsaw_dpmo),
-        "Avg_Equity_Alloc_Pct": round(float(np.mean(eq_weight_hist) * 100.0), 1),
+        "Avg_Equity_Alloc_Pct": round(float(np.mean(eq_weight_hist[1:]) * 100.0), 1),
         "End_Wealth_100": round(float(net_curve[-1]), 1),
     }
 
@@ -456,7 +517,10 @@ def _slice_period_metrics(
     start_str: str,
     end_str: str | None = None,
 ) -> dict[str, float]:
-    """Computes CAGR, Vol, Sharpe, MaxDD & Calmar strictly inside a sub-period [start_str, end_str]."""
+    """
+    Computes Total Return, CAGR (only when >= 0.5 yrs), Arithmetic Sharpe (rf = 0%),
+    Starting-Capital-Anchored MaxDD, and Calmar strictly inside [start_str, end_str].
+    """
     mask = dates >= pd.Timestamp(start_str)
     if end_str is not None:
         mask = mask & (dates <= pd.Timestamp(end_str))
@@ -467,17 +531,26 @@ def _slice_period_metrics(
     eq = np.cumprod(1.0 + r)
     tot_ret = (eq[-1] - 1.0) * 100.0
     yrs = len(r) / 252.0
-    cagr = ((eq[-1] ** (1.0 / yrs)) - 1.0) * 100.0 if yrs >= 0.5 else tot_ret
-    dd = float(np.min((eq / np.maximum.accumulate(eq)) - 1.0) * 100.0)
+    cagr = ((eq[-1] ** (1.0 / yrs)) - 1.0) * 100.0 if yrs >= 0.5 else np.nan
+
+    # Anchor running peak at initial 1.0 sub-period capital
+    eq_with_start = np.concatenate(([1.0], eq))
+    running_peak = np.maximum.accumulate(eq_with_start)
+    dd = float(np.min((eq / running_peak[1:]) - 1.0) * 100.0)
+
+    rf_daily = RISK_FREE_ANNUAL / 252.0
+    ex_r = r - rf_daily
+    ann_arith_excess = float(np.mean(ex_r) * 252.0)
     vol = float(np.std(r, ddof=1) * np.sqrt(252.0))
-    sharpe = ((cagr / 100.0) - RISK_FREE_ANNUAL) / max(vol, 1e-6)
-    calmar = cagr / abs(dd) if dd < -0.5 else 0.0
+    sharpe = ann_arith_excess / max(vol, 1e-6)
+    calmar = (cagr / abs(dd)) if (np.isfinite(cagr) and dd < -0.5) else np.nan
+
     return {
         "Ret_Pct": round(tot_ret, 2),
-        "CAGR_Pct": round(cagr, 2),
+        "CAGR_Pct": round(cagr, 2) if np.isfinite(cagr) else np.nan,
         "MaxDD_Pct": round(dd, 2),
         "Sharpe": round(sharpe, 2),
-        "Calmar": round(calmar, 2),
+        "Calmar": round(calmar, 2) if np.isfinite(calmar) else np.nan,
     }
 
 
@@ -490,7 +563,7 @@ def run_tactical_backtester(
 ) -> dict[str, Any]:
     """
     Executes full 6-Strategy Global Tactical Allocation Backtest net of `slippage_bps`
-    across 2016–2026 + Recent Unseen OOS (2022–2026), Slippage Stress-Test (0–50 bps),
+    across 2016–Latest + Recent High-Rate Regime (2022–Latest), Slippage Stress-Test (0–50 bps),
     4-Crisis Survival Audit, and Live Target Allocation Weights.
     """
     panel = _build_causal_market_and_signals(equity_mode=equity_mode)
@@ -500,7 +573,10 @@ def run_tactical_backtester(
     dates = panel["TradeDate"]
 
     # Add US SPY Buy & Hold reference alongside the 5 strategies
-    spy_w = pd.DataFrame(np.column_stack([np.ones(len(panel)), np.zeros((len(panel), 3))]), columns=["w_Eq", "w_GLD", "w_TLT", "w_Cash"])
+    spy_w = pd.DataFrame(
+        np.column_stack([np.ones(len(panel)), np.zeros((len(panel), 3))]),
+        columns=["w_Eq", "w_GLD", "w_TLT", "w_Cash"],
+    )
 
     run_specs: list[tuple[str, pd.DataFrame, bool, bool]] = []
     for name, (w_df, m_only) in w_map.items():
@@ -513,13 +589,19 @@ def run_tactical_backtester(
     sim_cache: dict[str, dict[str, Any]] = {}
 
     for name, w_df, m_only, is_spy_ref in run_specs:
-        sim = _simulate_portfolio(panel, w_df, slippage_bps=slippage_bps, monthly_rebal_only=m_only, use_spy_only=is_spy_ref)
+        sim = _simulate_portfolio(
+            panel,
+            w_df,
+            slippage_bps=slippage_bps,
+            monthly_rebal_only=m_only,
+            use_spy_only=is_spy_ref,
+        )
         sim_cache[name] = sim
 
         r_full = {"Strategy": name, **sim["metrics"]}
         full_rows.append(r_full)
 
-        # Strict Recent High-Rate / Multi-Shock Period (2022–2026)
+        # Recent High-Rate / Multi-Shock Sub-Period (2022–Latest; dev-era backtest sub-period)
         m22 = _slice_period_metrics(dates, sim["net_rets"], "2022-01-03", None)
         oos22_rows.append(
             {
@@ -555,6 +637,7 @@ def run_tactical_backtester(
                 "Net_CAGR_Pct": m["Net_CAGR_Pct"],
                 "Slippage_COPQ_bps_yr": m["Slippage_COPQ_bps_yr"],
                 "Net_Sharpe": m["Net_Sharpe"],
+                "Net_Sortino": m["Net_Sortino"],
                 "MaxDD_Pct": m["MaxDD_Pct"],
                 "Calmar": m["Calmar"],
                 "End_Wealth_100": m["End_Wealth_100"],
@@ -568,7 +651,11 @@ def run_tactical_backtester(
     naive_name = "3. Naive VIX>20 -> Cash (Uncontrolled)"
     cash_name = "4. Six Sigma Regime + Cooldown -> Cash"
 
-    state_labels = np.where(states == 0, "GREEN: Risk-On (100% Eq)", np.where(states == 1, "AMBER: Caution (50/50)", "RED: Turmoil (100% Haven)"))
+    state_labels = np.where(
+        states == 0,
+        "GREEN: Risk-On (100% Eq)",
+        np.where(states == 1, "AMBER: Caution (50/50)", "RED: Turmoil (100% Haven)"),
+    )
 
     timeline_df = pd.DataFrame(
         {
@@ -607,7 +694,7 @@ def run_tactical_backtester(
         "target_cash_pct": round(float(latest_w["w_Cash"] * 100.0), 1),
     }
 
-    # Dynamic Plain-English Recruiter Notes
+    # Dynamic Plain-English Recruiter Notes (SR 11-7 Transparent Disclosures)
     m_bh = sim_cache[bh_name]["metrics"]
     m_6040 = sim_cache[s6040_name]["metrics"]
     m_naive = sim_cache[naive_name]["metrics"]
@@ -619,25 +706,30 @@ def run_tactical_backtester(
 
     notes = {
         "finance_context": (
-            "Risk-detection models only prove institutional value when translated into tradable ETFs net of real-world "
-            "transaction costs. Adaptive trend-gated safe-haven rotation (GLD / TLT / Cash) solves the classic 60/40 "
-            "failure where bonds crash alongside equities during inflation shocks like 2022."
+            "Risk-detection engines only earn institutional credibility when tested on tradable ETFs net of explicit "
+            "transaction costs. Adaptive trend-gated safe-haven rotation (GLD / TLT / Cash) addresses the classic 60/40 "
+            "vulnerability where long bonds fall alongside equities during inflation-driven rate shocks."
         ),
         "ds_methodology": (
-            f"100% strictly causal backtest ({len(panel):,} trading days, {dates.iloc[0].strftime('%Y-%m-%d')} -> "
-            f"{dates.iloc[-1].strftime('%Y-%m-%d')}) enforcing T-1 execution lag (applied_w[t] = target_w[t-1]), "
-            f"expanding Ledoit-Wolf turbulence (< t), conservative 0% Cash floor, and exact {slippage_bps:.0f} bps "
-            f"one-way ETF leg slippage across every traded rebalance."
+            f"Causal close-to-close research backtest ({len(panel) - 1:,} active NYSE trading days, "
+            f"{dates.iloc[1].strftime('%Y-%m-%d')} -> {dates.iloc[-1].strftime('%Y-%m-%d')}) enforcing Day-0 Cash "
+            f"initialization, T-1 weight lag (applied_w[t] = target_w[t-1]), expanding Ledoit-Wolf turbulence (< t), "
+            f"0.0% Cash floor (rf = 0.0% for consistent excess Arithmetic Sharpe & all-N Sortino), $100-anchored MaxDD, "
+            f"exact {slippage_bps:.0f} bps one-way ETF leg slippage, and <= {WHIPSAW_MAX_HOLD_DAYS}D non-tautological "
+            f"whipsaw testing. Disclosure: Rule thresholds and SMA100 safe-haven gates reflect development-era research "
+            f"(not an untouched future holdout), and Global Top-5 uses daily equal-weight ETF returns."
         ),
         "key_insight": (
-            f"Flagship Adaptive Safe-Haven Strategy (Net of {slippage_bps:.0f} bps): Net CAGR = {m_flag['Net_CAGR_Pct']}% "
-            f"(vs. Global Top-5 Buy & Hold {m_bh['Net_CAGR_Pct']}%, Static 60/40 {m_6040['Net_CAGR_Pct']}%), slashing "
-            f"Max Drawdown by {dd_reduction:+.2f} pts from {m_bh['MaxDD_Pct']}% to {m_flag['MaxDD_Pct']}% and lifting "
-            f"Calmar Ratio from {m_bh['Calmar']} to {m_flag['Calmar']} (Net Sharpe {m_flag['Net_Sharpe']} vs {m_bh['Net_Sharpe']}). "
-            f"Six Sigma Cooldown Proof: Cuts Whipsaw DPMO by {dpmo_cut}% vs. Naive VIX>20 ({m_naive['Whipsaw_DPMO']:,.1f} -> "
-            f"{m_flag['Whipsaw_DPMO']:,.1f} DPMO, {m_flag['Whipsaw_Sigma']}σ) and saves {copq_saved} bps/yr in Slippage COPQ. "
-            f"Live Posture ({live_allocation['as_of_date']}): {live_state_lbl} -> {live_allocation['target_equity_pct']}% Eq / "
-            f"{live_allocation['target_gld_pct']}% GLD / {live_allocation['target_tlt_pct']}% TLT / {live_allocation['target_cash_pct']}% Cash."
+            f"Flagship Adaptive Safe-Haven Strategy (Net of {slippage_bps:.0f} bps, rf=0%): Net CAGR = {m_flag['Net_CAGR_Pct']}% "
+            f"(vs. Global Top-5 Buy & Hold {m_bh['Net_CAGR_Pct']}%, Static 60/40 {m_6040['Net_CAGR_Pct']}%), cutting "
+            f"Max Drawdown by {dd_reduction:+.2f} pts from {m_bh['MaxDD_Pct']}% to {m_flag['MaxDD_Pct']}% "
+            f"(Arithmetic Sharpe {m_flag['Net_Sharpe']} vs {m_bh['Net_Sharpe']}; All-N Sortino {m_flag['Net_Sortino']} vs "
+            f"{m_bh['Net_Sortino']}; Calmar {m_flag['Calmar']} vs {m_bh['Calmar']}). Non-Tautological <= {WHIPSAW_MAX_HOLD_DAYS}D "
+            f"Whipsaw Audit: Cuts Whipsaw DPMO (per 1M days) by {dpmo_cut}% vs. Naive VIX>20 ({m_naive['Whipsaw_DPMO']:,.1f} -> "
+            f"{m_flag['Whipsaw_DPMO']:,.1f}; Cycle Whipsaw Rate {m_flag['Whipsaw_Cycle_Pct']}% across {m_flag['Defensive_Cycles']} cycles) "
+            f"and saves {copq_saved} bps/yr in Slippage CAGR Drag (COPQ). Live Posture ({live_allocation['as_of_date']}): "
+            f"{live_state_lbl} -> {live_allocation['target_equity_pct']}% Eq / {live_allocation['target_gld_pct']}% GLD / "
+            f"{live_allocation['target_tlt_pct']}% TLT / {live_allocation['target_cash_pct']}% Cash."
         ),
         "graph_summary": (
             f"Cumulative Net Wealth ($100 start, net of {slippage_bps:.0f} bps): Flagship Adaptive finishes at "
@@ -645,8 +737,8 @@ def run_tactical_backtester(
             f"${m_bh['End_Wealth_100']} (MaxDD {m_bh['MaxDD_Pct']}%) and Static 60/40 at ${m_6040['End_Wealth_100']}."
         ),
         "table_summary": (
-            f"Compares all 6 strategies on Net CAGR, Sharpe, Sortino, Calmar, MaxDD, Whipsaw DPMO, and Slippage COPQ "
-            f"plus a 0–50 bps execution fee stress-test."
+            f"Compares all 6 strategies on Net CAGR, Arithmetic Sharpe, All-N Sortino (rf=0%), Calmar, $100-Anchored MaxDD, "
+            f"<= {WHIPSAW_MAX_HOLD_DAYS}D Whipsaw Rate & DPMO, and Slippage CAGR Drag (COPQ), plus a 0–50 bps fee stress-test."
         ),
     }
 
@@ -665,39 +757,40 @@ def run_tactical_backtester(
 # 5. STANDALONE TERMINAL VERIFICATION BLOCK
 # =============================================================================
 if __name__ == "__main__":
-    print("=" * 118)
-    print("PHASE B — MODEL 8 OF 9 (model08_tactical_backtester.py) — STANDALONE TERMINAL AUDIT (NET OF 10 BPS SLIPPAGE)")
-    print("=" * 118)
+    print("=" * 124)
+    print("PHASE B — MODEL 8 OF 9 (model08_tactical_backtester.py) [SR 11-7 REMEDIATED] — STANDALONE TERMINAL AUDIT")
+    print("=" * 124)
 
     res = run_tactical_backtester(equity_mode="GLOBAL_TOP5", slippage_bps=10.0)
     la = res["live_allocation"]
 
     print(
-        f"\n🚦 LIVE TACTICAL ALLOCATION POSTURE ({la['as_of_date']} | Composite Turmoil Score = {la['composite_turmoil_score']}/100):"
+        f"\nLIVE TACTICAL ALLOCATION POSTURE ({la['as_of_date']} | Composite Turmoil Score = {la['composite_turmoil_score']}/100):"
     )
     print(
-        f"   • Live Regime : [{la['live_regime']}] | VIX = {la['live_vix']} | Causal Turb Pct = {la['live_turb_pct']}%"
+        f"   * Live Regime : [{la['live_regime']}] | VIX = {la['live_vix']} | Causal Turb Pct = {la['live_turb_pct']}%"
     )
     print(
-        f"   • Target Mix  : Equities = {la['target_equity_pct']}% | Gold (GLD) = {la['target_gld_pct']}% (Up100={la['gld_above_sma100']}) "
+        f"   * Target Mix  : Equities = {la['target_equity_pct']}% | Gold (GLD) = {la['target_gld_pct']}% (Up100={la['gld_above_sma100']}) "
         f"| Bonds (TLT) = {la['target_tlt_pct']}% (Up100={la['tlt_above_sma100']}) | Cash = {la['target_cash_pct']}%"
     )
 
-    print("\n1. FULL-PERIOD 6-STRATEGY LEADERBOARD (2016–2026 | STRICT T-1 LAG | NET OF 10 BPS ONE-WAY SLIPPAGE):")
+    print("\n1. FULL-PERIOD 6-STRATEGY LEADERBOARD (2016–LATEST | DAY-0 CASH | RF=0% ARITH SHARPE & ALL-N SORTINO | 10 BPS):")
     lb_cols = [
         "Strategy", "Net_CAGR_Pct", "AnnVol_Pct", "Net_Sharpe", "Net_Sortino", "MaxDD_Pct",
-        "Calmar", "Rebal_Trades", "Whipsaw_DPMO", "Slippage_COPQ_bps_yr", "End_Wealth_100",
+        "Calmar", "Rebal_Trades", "Ann_Turnover_Pct", "Defensive_Cycles", "Whipsaw_Defects",
+        "Whipsaw_Cycle_Pct", "Whipsaw_DPMO", "Slippage_COPQ_bps_yr", "End_Wealth_100",
     ]
     print(res["leaderboard_df"][lb_cols].to_string(index=False))
 
-    print("\n2. RECENT MULTI-SHOCK PERIOD PERFORMANCE (2022–2026: RATE HIKES, YEN UNWIND & TARIFF/OIL REGIME):")
+    print("\n2. RECENT HIGH-RATE / MULTI-SHOCK REGIME (2022–LATEST, DEV-ERA BACKTEST SUB-PERIOD):")
     print(res["recent_oos_df"].to_string(index=False))
 
-    print("\n3. CRISIS-BY-CRISIS PEAK-TO-TROUGH DRAWDOWN SURVIVAL AUDIT (%):")
+    print("\n3. CRISIS-BY-CRISIS PEAK-TO-TROUGH DRAWDOWN SURVIVAL AUDIT (%, $100-ANCHORED):")
     print(res["crisis_survival_df"].to_string(index=False))
 
     print("\n4. EXECUTION SLIPPAGE STRESS-TEST ON FLAGSHIP ADAPTIVE STRATEGY (0 BPS -> 50 BPS ONE-WAY):")
     print(res["slippage_stress_df"].to_string(index=False))
 
     print(f"\n   [Key Insight] {res['notes']['key_insight']}")
-    print("=" * 118)
+    print("=" * 124)

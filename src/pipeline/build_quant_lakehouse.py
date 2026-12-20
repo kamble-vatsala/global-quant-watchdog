@@ -1,16 +1,18 @@
 """
 Project 2B: Global Top-5 Markets Quant & Turmoil Watchdog
-DMAIC Phase 2 (Measure) — Step 2B: Silver & Gold DuckDB Lakehouse Builder
+DMAIC Phase 2 (Measure) — Step 2B: Silver & Gold DuckDB Lakehouse Builder [SR 11-7 Remediated]
 
 Transforms Bronze Parquet files (data/raw/) into data/global_quant_lakehouse.duckdb:
   1. dim_assets                   : Master 35-ticker Hybrid Universe metadata
   2. silver_market_daily          : Native trading-day OHLCV, Returns, Overnight vs Intraday,
-                                    Rolling Volatility, SMAs, Drawdowns, Is_US_23x5_Era flag
-  3. silver_btc_weekend_shocks    : True 24/7 Sat+Sun Bitcoin shock extraction before weekday join
-  4. silver_aligned_weekday_panel : Master Mon–Fri aligned panel (IsTradingDay flagged, 0% holiday return)
+                                    Rolling Volatility, SMAs, Drawdowns, Calendar Era flag
+  3. silver_btc_weekend_shocks    : Strict 24/7 Sat+Sun Bitcoin shock extraction (NO weekend ffill!)
+  4. silver_aligned_weekday_panel : Master Mon-Fri aligned panel (0% on confirmed holidays ONLY;
+                                    preserves true NaN on trading days with missing Open/Day-0 return)
   5. gold_causal_east_features    : Strict T-1 lagged Western/Macro matrix for Asia/India predictions
+                                    (missing Mondays kept as NaN + explicit BTC_Weekend_Available_T)
   6. gold_causal_west_features    : Strict East(T) + West(T-1) causal matrix for US predictions
-  7. lakehouse_audit_summary      : Six Sigma quality metrics, anti-leakage assertions & latency check
+  7. lakehouse_audit_summary      : Live-measured Bronze DPMO, full T-1 lag verification & SQL latency
 """
 
 from __future__ import annotations
@@ -32,6 +34,7 @@ DATA_DIR = PROJECT_ROOT / "data"
 DB_PATH = DATA_DIR / "global_quant_lakehouse.duckdb"
 DB_TMP_PATH = DATA_DIR / "global_quant_lakehouse.duckdb.tmp"
 
+# Calendar marker for post-Dec 6, 2026 Wall Street 23x5 extended-hours era (calendar era tag)
 US_23X5_LAUNCH_DATE = pd.Timestamp("2026-12-06")
 
 
@@ -50,21 +53,25 @@ def build_silver_market_daily(
     meta_cols = ["Ticker", "AssetName", "Layer", "Region", "TimezoneGroup", "ReturnType", "Is24x7", "IncludeInCoreMacro"]
     df = df.merge(dim_assets[meta_cols], on="Ticker", how="left")
 
+    # SR 11-7 Guard: Reject unmapped tickers so bool(NaN) can never silently become True
+    unmapped = sorted(df.loc[df["Is24x7"].isna(), "Ticker"].astype(str).unique().tolist())
+    if unmapped:
+        raise ValueError(f"Unmapped tickers missing from dim_assets: {unmapped}")
+
     parts: list[pd.DataFrame] = []
     for ticker, grp in df.groupby("Ticker", sort=False):
         g = grp.sort_values("TradeDate").copy()
-        is_24x7 = bool(g["Is24x7"].iloc[0])
+        is_24x7 = bool(g["Is24x7"].fillna(False).iloc[0])
         ann_factor = np.sqrt(365.0 if is_24x7 else 252.0)
 
         g["PrevClose"] = g["Close"].shift(1)
         g["DailyChange"] = g["Close"] - g["PrevClose"]
         g["DailyReturn"] = (g["Close"] / g["PrevClose"]) - 1.0
 
-        # Log return valid whenever both prices are strictly positive
         with np.errstate(divide="ignore", invalid="ignore"):
             g["LogReturn"] = np.log(g["Close"] / g["PrevClose"])
 
-        # Overnight vs Core Intraday Return Decomposition (critical for Wall Street 23x5 audit)
+        # Overnight vs Core Intraday Return Decomposition (NaN preserved if Open is missing/<=0)
         valid_open = g["Open"].notna() & (g["Open"] > 0.0)
         valid_prev = g["PrevClose"].notna() & (g["PrevClose"] > 0.0)
         g["OvernightReturn"] = np.where(valid_open & valid_prev, (g["Open"] / g["PrevClose"]) - 1.0, np.nan)
@@ -87,7 +94,6 @@ def build_silver_market_daily(
         g["DrawdownPct"] = (g["Close"] / running_peak) - 1.0
         g["Is_US_23x5_Era"] = g["TradeDate"] >= US_23X5_LAUNCH_DATE
 
-        # Replace any inf values cleanly with NaN
         num_cols = [
             "DailyChange", "DailyReturn", "LogReturn", "OvernightReturn",
             "CoreIntradayReturn", "IntradayRangePct", "Vol20D_Ann", "Vol60D_Ann", "DrawdownPct",
@@ -103,36 +109,45 @@ def build_silver_market_daily(
 
 
 # =============================================================================
-# 3. 24/7 BITCOIN WEEKEND SHOCK EXTRACTOR (BEFORE WEEKDAY JOIN)
+# 3. 24/7 BITCOIN WEEKEND SHOCK EXTRACTOR (STRICT — NO WEEKEND FORWARD-FILL)
 # =============================================================================
-def build_btc_weekend_shocks(ohlcv_df: pd.DataFrame) -> pd.DataFrame:
+def build_btc_weekend_shocks(ohlcv_df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
     """
-    Extract true Saturday + Sunday Bitcoin moves (Fri 23:59 UTC close -> Sun 23:59 UTC close)
-    and map them cleanly onto the following Monday (available BEFORE Tokyo/Mumbai Mon open!).
+    Extract Saturday + Sunday Bitcoin moves (Yahoo UTC daily Fri close -> Sun close)
+    and map them onto the following Monday (available at Tokyo open / ~3.75h before Mumbai open).
+    SR 11-7 Fix: Requires genuine observed Friday & Sunday closes (NO ffill fabrication!).
     """
     btc = ohlcv_df.loc[ohlcv_df["Ticker"] == "BTC-USD", ["TradeDate", "Close"]].copy()
     btc["TradeDate"] = pd.to_datetime(btc["TradeDate"]).dt.normalize()
     btc = btc.sort_values("TradeDate").drop_duplicates("TradeDate").set_index("TradeDate")
 
-    # Reindex to continuous calendar days so Friday/Saturday/Sunday lookups are exact
     full_days = pd.date_range(btc.index.min(), btc.index.max(), freq="D")
     btc = btc.reindex(full_days)
-    btc["Close_FFill"] = btc["Close"].ffill()
 
     mondays = full_days[full_days.day_of_week == 0]
     rows: list[dict] = []
+    skipped_incomplete = 0
+
     for mon in mondays:
         fri = mon - pd.Timedelta(days=3)
         sat = mon - pd.Timedelta(days=2)
         sun = mon - pd.Timedelta(days=1)
         if fri not in btc.index or sun not in btc.index:
+            skipped_incomplete += 1
             continue
 
-        fri_close = float(btc.loc[fri, "Close_FFill"])
-        sat_close = float(btc.loc[sat, "Close_FFill"])
-        sun_close = float(btc.loc[sun, "Close_FFill"])
-        if pd.isna(fri_close) or pd.isna(sun_close) or fri_close <= 0:
+        fri_raw = btc.loc[fri, "Close"]
+        sat_raw = btc.loc[sat, "Close"] if sat in btc.index else np.nan
+        sun_raw = btc.loc[sun, "Close"]
+
+        # Reject incomplete weekends rather than forward-filling stale Friday prices onto Sunday
+        if pd.isna(fri_raw) or pd.isna(sun_raw) or float(fri_raw) <= 0.0 or float(sun_raw) <= 0.0:
+            skipped_incomplete += 1
             continue
+
+        fri_close = float(fri_raw)
+        sat_close = round(float(sat_raw), 2) if pd.notna(sat_raw) and float(sat_raw) > 0.0 else np.nan
+        sun_close = float(sun_raw)
 
         wknd_ret = (sun_close / fri_close) - 1.0
         rows.append(
@@ -141,7 +156,7 @@ def build_btc_weekend_shocks(ohlcv_df: pd.DataFrame) -> pd.DataFrame:
                 "FridayDate": fri.date(),
                 "SundayDate": sun.date(),
                 "BTC_Fri_Close": round(fri_close, 2),
-                "BTC_Sat_Close": round(sat_close, 2),
+                "BTC_Sat_Close": sat_close,
                 "BTC_Sun_Close": round(sun_close, 2),
                 "BTC_Weekend_Return": wknd_ret,
                 "BTC_Weekend_AbsMove": abs(wknd_ret),
@@ -149,27 +164,27 @@ def build_btc_weekend_shocks(ohlcv_df: pd.DataFrame) -> pd.DataFrame:
             }
         )
 
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows), skipped_incomplete
 
 
 # =============================================================================
-# 4. MASTER WEEKDAY ALIGNED PANEL (HOLIDAY-SAFE, ZERO BACKFILL)
+# 4. MASTER WEEKDAY ALIGNED PANEL (HOLIDAY-SAFE, ZERO BACKFILL, NO TRADING-DAY 0 FILL)
 # =============================================================================
 def build_aligned_weekday_panel(
     silver_daily: pd.DataFrame,
     dim_assets: pd.DataFrame,
 ) -> pd.DataFrame:
     """
-    Build a unified Monday–Friday calendar across all 35 tickers:
-      - Actual trading days keep true DailyReturn / LogReturn / DailyChange.
-      - National holidays or staggered exchange closes get IsTradingDay=False,
-        Close_FFill forward-filled from prior close ONLY, and DailyReturn_Aligned=0.0.
+    Build a unified Monday-Friday calendar across all 35 tickers:
+      - Actual trading days (IsTradingDay=True) preserve true DailyReturn / OvernightReturn /
+        CoreIntradayReturn (including genuine NaN on Day-0 or missing-Open sessions; NO silent 0.0 fill!).
+      - Confirmed exchange holidays (IsTradingDay=False) get Close_FFill forward-filled from prior
+        close ONLY and DailyReturn_Aligned=0.0.
     """
     s = silver_daily.copy()
     s["TradeDate_TS"] = pd.to_datetime(s["TradeDate"])
 
-    # Master weekday calendar = all Mon–Fri dates where at least one non-24x7 market traded
-    eq_dates = s.loc[~s["Is24x7"], "TradeDate_TS"].unique()
+    eq_dates = s.loc[~s["Is24x7"].fillna(False).astype(bool), "TradeDate_TS"].unique()
     master_dates = pd.DatetimeIndex(sorted(d for d in eq_dates if pd.Timestamp(d).day_of_week < 5))
 
     aligned_parts: list[pd.DataFrame] = []
@@ -206,12 +221,13 @@ def build_aligned_weekday_panel(
         g["Vol60D_FFill"] = g["Vol60D_Ann"].ffill()
         g["DrawdownPct_FFill"] = g["DrawdownPct"].ffill()
 
-        # Zero fake returns on exchange holidays
-        g["DailyReturn_Aligned"] = np.where(g["IsTradingDay"], g["DailyReturn"].fillna(0.0), 0.0)
-        g["LogReturn_Aligned"] = np.where(g["IsTradingDay"], g["LogReturn"].fillna(0.0), 0.0)
-        g["DailyChange_Aligned"] = np.where(g["IsTradingDay"], g["DailyChange"].fillna(0.0), 0.0)
-        g["OvernightReturn_Aligned"] = np.where(g["IsTradingDay"], g["OvernightReturn"].fillna(0.0), 0.0)
-        g["CoreIntradayReturn_Aligned"] = np.where(g["IsTradingDay"], g["CoreIntradayReturn"].fillna(0.0), 0.0)
+        # SR 11-7 Fix: Zero return ONLY on confirmed exchange holidays (IsTradingDay=False).
+        # Preserve genuine NaN on IsTradingDay=True (Day-0 first bar or missing Open) so defects aren't masked!
+        g["DailyReturn_Aligned"] = np.where(g["IsTradingDay"], g["DailyReturn"], 0.0)
+        g["LogReturn_Aligned"] = np.where(g["IsTradingDay"], g["LogReturn"], 0.0)
+        g["DailyChange_Aligned"] = np.where(g["IsTradingDay"], g["DailyChange"], 0.0)
+        g["OvernightReturn_Aligned"] = np.where(g["IsTradingDay"], g["OvernightReturn"], 0.0)
+        g["CoreIntradayReturn_Aligned"] = np.where(g["IsTradingDay"], g["CoreIntradayReturn"], 0.0)
         g["Is_US_23x5_Era"] = g["TradeDate_TS"] >= US_23X5_LAUNCH_DATE
         g["TradeDate"] = g["TradeDate_TS"].dt.date
 
@@ -240,7 +256,7 @@ def build_gold_causal_matrices(
     """
     Construct two wide causal feature tables (1 row per weekday):
       - gold_causal_east_features: For predicting Asia/India on Date T using ONLY T-1 West/Macro
-                                   + Sunday-night BTC Weekend Return (known before Mon Tokyo open).
+                                   + Sunday-night BTC Weekend Return (NaN on missing Mondays!).
       - gold_causal_west_features: For predicting US/West on Date T using same-day East(T)
                                    (closed hours before NY open) + T-1 West/Macro features.
     """
@@ -253,24 +269,42 @@ def build_gold_causal_matrices(
     piv_ov = df.pivot(index="TradeDate_TS", columns="Ticker", values="OvernightReturn_Aligned").sort_index()
     piv_in = df.pivot(index="TradeDate_TS", columns="Ticker", values="CoreIntradayReturn_Aligned").sort_index()
     piv_vol = df.pivot(index="TradeDate_TS", columns="Ticker", values="Vol20D_FFill").sort_index()
-    piv_trd = df.pivot(index="TradeDate_TS", columns="Ticker", values="IsTradingDay").sort_index()
+    piv_trd = df.pivot(index="TradeDate_TS", columns="Ticker", values="IsTradingDay").sort_index().fillna(False).astype(bool)
 
-    # Map BTC Weekend Return onto Mondays (0.0 on Tue–Fri so Monday captures the Sat+Sun shock cleanly)
-    wknd_map = btc_wknd_df.set_index(pd.to_datetime(btc_wknd_df["MondayDate"]))["BTC_Weekend_Return"]
-    btc_wknd_series = piv_ret.index.map(lambda d: float(wknd_map.get(d, 0.0)))
+    # SR 11-7 Fix: Distinguish Tue-Fri (0.0, no weekend) from MISSING Mondays (NaN + Available=False)
+    wknd_map = (
+        btc_wknd_df.set_index(pd.to_datetime(btc_wknd_df["MondayDate"]))["BTC_Weekend_Return"].to_dict()
+        if not btc_wknd_df.empty
+        else {}
+    )
+    btc_vals: list[float] = []
+    btc_avail: list[bool] = []
+    for d in piv_ret.index:
+        if d.day_of_week == 0:  # Monday: must have observed weekend return, else NaN
+            if d in wknd_map and pd.notna(wknd_map[d]):
+                btc_vals.append(float(wknd_map[d]))
+                btc_avail.append(True)
+            else:
+                btc_vals.append(np.nan)
+                btc_avail.append(False)
+        else:  # Tue-Fri: genuinely no weekend gap
+            btc_vals.append(0.0)
+            btc_avail.append(False)
+
+    btc_wknd_series = pd.Series(btc_vals, index=piv_ret.index, dtype=np.float64)
+    btc_avail_series = pd.Series(btc_avail, index=piv_ret.index, dtype=bool)
 
     # --- A. GOLD CAUSAL EAST FEATURES (STRICT T-1 WEST -> EAST ON DATE T) ---
     east = pd.DataFrame(index=piv_ret.index)
-    # Same-day Eastern Targets (Date T)
     east["NSEI_Ret_T"] = piv_ret["^NSEI"]
     east["N225_Ret_T"] = piv_ret["^N225"]
     east["HSI_Ret_T"] = piv_ret["^HSI"]
     east["SSEC_Ret_T"] = piv_ret["000001.SS"]
     east["RELIANCE_Ret_T"] = piv_ret["RELIANCE.NS"]
-    east["NSEI_IsTrading_T"] = piv_trd["^NSEI"].astype(bool)
-    east["N225_IsTrading_T"] = piv_trd["^N225"].astype(bool)
+    east["NSEI_IsTrading_T"] = piv_trd["^NSEI"]
+    east["N225_IsTrading_T"] = piv_trd["^N225"]
 
-    # Strict T-1 Lagged Western Equity & Microstructure Features (Closed BEFORE Asia Date T opens!)
+    # Strict T-1 Lagged Western Equity & Microstructure Features (Closed >=6h BEFORE Mumbai opens)
     east["GSPC_Ret_Tm1"] = piv_ret["^GSPC"].shift(1)
     east["NDX_Ret_Tm1"] = piv_ret["^NDX"].shift(1)
     east["FTSE_Ret_Tm1"] = piv_ret["^FTSE"].shift(1)
@@ -287,7 +321,8 @@ def build_gold_causal_matrices(
     east["GOLD_Ret_Tm1"] = piv_ret["GC=F"].shift(1)
     east["BRENT_Ret_Tm1"] = piv_ret["BZ=F"].shift(1)
     east["BTC_Ret_Tm1"] = piv_ret["BTC-USD"].shift(1)
-    east["BTC_Weekend_Ret_T"] = btc_wknd_series  # Sunday 23:59 UTC close -> known BEFORE Mon Tokyo/Mumbai open!
+    east["BTC_Weekend_Ret_T"] = btc_wknd_series
+    east["BTC_Weekend_Available_T"] = btc_avail_series
 
     # Strict T-1 Lagged 5 Global Sector Categories
     east["SMH_Ret_Tm1"] = piv_ret["SMH"].shift(1)
@@ -309,20 +344,20 @@ def build_gold_causal_matrices(
 
     # --- B. GOLD CAUSAL WEST FEATURES (SAME-DAY EAST(T) + T-1 WEST -> US ON DATE T) ---
     west = pd.DataFrame(index=piv_ret.index)
-    # Same-day US Targets (Date T)
     west["GSPC_Ret_T"] = piv_ret["^GSPC"]
     west["NDX_Ret_T"] = piv_ret["^NDX"]
     west["SPY_Ret_T"] = piv_ret["SPY"]
     west["GSPC_Overnight_T"] = piv_ov["^GSPC"]
     west["GSPC_Intraday_T"] = piv_in["^GSPC"]
-    west["GSPC_IsTrading_T"] = piv_trd["^GSPC"].astype(bool)
+    west["GSPC_IsTrading_T"] = piv_trd["^GSPC"]
 
-    # Same-day East Closes (Legally known BEFORE New York 9:30 AM ET open!)
+    # Same-day East Closes (Closed hours before NY 9:30 AM ET open)
     west["N225_Ret_T"] = piv_ret["^N225"]
     west["HSI_Ret_T"] = piv_ret["^HSI"]
     west["SSEC_Ret_T"] = piv_ret["000001.SS"]
     west["NSEI_Ret_T"] = piv_ret["^NSEI"]
     west["BTC_Weekend_Ret_T"] = btc_wknd_series
+    west["BTC_Weekend_Available_T"] = btc_avail_series
 
     # Strict T-1 Western & Macro Features
     west["GSPC_Ret_Tm1"] = piv_ret["^GSPC"].shift(1)
@@ -347,43 +382,105 @@ def build_gold_causal_matrices(
 
 
 # =============================================================================
-# 6. AUTOMATED ANTI-LEAKAGE & SIX SIGMA VERIFICATION SUITE
+# 6. LIVE-MEASURED BRONZE DPMO & STRUCTURAL ANTI-LEAKAGE ASSERTIONS
 # =============================================================================
+def _measure_bronze_dpmo(ohlcv_df: pd.DataFrame) -> tuple[float, int, int]:
+    """Computes live-measured Bronze OHLCV DPMO (missing/invalid OHLC cells per 1M opportunities)."""
+    n_rows = len(ohlcv_df)
+    if n_rows == 0:
+        raise ValueError("Bronze OHLCV dataframe is empty.")
+    opportunities = n_rows * 4  # Open, High, Low, Close cells
+    defects = int(
+        ohlcv_df["Open"].isna().sum()
+        + (ohlcv_df["Open"] <= 0.0).sum()
+        + ohlcv_df["High"].isna().sum()
+        + ohlcv_df["Low"].isna().sum()
+        + ohlcv_df["Close"].isna().sum()
+        + (ohlcv_df["Close"] <= 0.0).sum()
+        + (ohlcv_df["High"] < ohlcv_df["Low"]).sum()
+    )
+    dpmo = round((defects / max(opportunities, 1)) * 1_000_000.0, 2)
+    return dpmo, defects, opportunities
+
+
 def run_verification_assertions(
     aligned_df: pd.DataFrame,
     east_df: pd.DataFrame,
+    west_df: pd.DataFrame,
     btc_wknd_df: pd.DataFrame,
+    dim_assets: pd.DataFrame,
 ) -> dict:
-    """Prove mathematically that T-1 lag alignment and holiday rules have ZERO data leakage."""
-    # Check 1: Exact T-1 alignment for ^GSPC inside gold_causal_east_features
-    gspc = (
-        aligned_df.loc[aligned_df["Ticker"] == "^GSPC", ["TradeDate", "DailyReturn_Aligned"]]
-        .sort_values("TradeDate")
-        .reset_index(drop=True)
-    )
-    gspc["Expected_Tm1"] = gspc["DailyReturn_Aligned"].shift(1)
-    chk = east_df[["TradeDate", "GSPC_Ret_Tm1"]].merge(gspc, on="TradeDate", how="inner").dropna()
-    max_lag_diff = float((chk["GSPC_Ret_Tm1"] - chk["Expected_Tm1"]).abs().max())
-    assert max_lag_diff < 1e-12, f"LEAKAGE DETECTED! T-1 lag mismatch = {max_lag_diff}"
+    """
+    Runs selected structural anti-leakage & data-integrity assertions with live-measured
+    error bounds (NO hardcoded PASS strings!):
+      1. Exact T-1 alignment verified across ALL mapped _Tm1 features in East & West matrices
+      2. Zero fake returns on non-trading exchange holidays
+      3. Zero internal mid-series Close_FFill nulls (only leading pre-history nulls allowed)
+      4. Active ticker coverage check across all 35 tickers (prevents silent all-zero failed downloads)
+    """
+    # Check 1: Verify ALL key _Tm1 lagged features in East & West against independent per-ticker shift(1)
+    lag_specs = [
+        ("east", "GSPC_Ret_Tm1", "^GSPC", "DailyReturn_Aligned"),
+        ("east", "NDX_Ret_Tm1", "^NDX", "DailyReturn_Aligned"),
+        ("east", "VIX_Level_Tm1", "^VIX", "Close_FFill"),
+        ("east", "DXY_Ret_Tm1", "DX-Y.NYB", "DailyReturn_Aligned"),
+        ("east", "TNX_Change_Tm1", "^TNX", "DailyChange_Aligned"),
+        ("east", "NSEI_Ret_Tm1", "^NSEI", "DailyReturn_Aligned"),
+        ("west", "GSPC_Ret_Tm1", "^GSPC", "DailyReturn_Aligned"),
+        ("west", "BRENT_Ret_Tm1", "BZ=F", "DailyReturn_Aligned"),
+    ]
+    max_lag_diff = 0.0
+    for tbl_tag, feat_col, tk, src_col in lag_specs:
+        target_df = east_df if tbl_tag == "east" else west_df
+        sub = (
+            aligned_df.loc[aligned_df["Ticker"] == tk, ["TradeDate", src_col]]
+            .sort_values("TradeDate")
+            .reset_index(drop=True)
+        )
+        sub["Expected_Tm1"] = sub[src_col].shift(1)
+        chk = target_df[["TradeDate", feat_col]].merge(sub[["TradeDate", "Expected_Tm1"]], on="TradeDate", how="inner").dropna()
+        if chk.empty:
+            raise AssertionError(f"Empty T-1 lag check for {tbl_tag}.{feat_col}")
+        diff = float((chk[feat_col] - chk["Expected_Tm1"]).abs().max())
+        max_lag_diff = max(max_lag_diff, diff)
+    assert max_lag_diff < 1e-12, f"LEAKAGE DETECTED! Max T-1 lag mismatch = {max_lag_diff:.2e}"
 
     # Check 2: Zero fake returns on non-trading holiday rows
     non_trd = aligned_df.loc[~aligned_df["IsTradingDay"]]
     max_holiday_ret = float(non_trd["DailyReturn_Aligned"].abs().max()) if not non_trd.empty else 0.0
     assert max_holiday_ret == 0.0, f"HOLIDAY LEAK DETECTED! Non-zero return on holiday: {max_holiday_ret}"
 
-    # Check 3: Zero future backward-fill on initial pre-history dates
-    # (Every ticker begins in Jan 2015; count remaining nulls strictly at start)
+    # Check 3: Assert Close_FFill nulls occur STRICTLY before each ticker's first valid close (no mid-series gaps!)
     null_close_rows = int(aligned_df["Close_FFill"].isna().sum())
+    for tk, grp in aligned_df.groupby("Ticker", sort=False):
+        s_valid = grp.sort_values("TradeDate")["Close_FFill"].notna().to_numpy(dtype=bool)
+        if not s_valid.any():
+            raise AssertionError(f"Ticker {tk} has ZERO valid Close_FFill observations!")
+        first_valid = int(np.argmax(s_valid))
+        if not s_valid[first_valid:].all():
+            raise AssertionError(f"Internal Close_FFill gap detected after start date for ticker {tk}!")
 
-    # Check 4: BTC Weekend Shock capture count
-    btc_shocks_5pct = int(btc_wknd_df["BTC_Weekend_ShockFlag"].sum())
+    # Check 4: Active trading-day coverage check for all 35 tickers (prevents silent failed download)
+    trd_counts = aligned_df.groupby("Ticker")["IsTradingDay"].sum()
+    expected_tickers = set(dim_assets["Ticker"].astype(str))
+    missing_tickers = expected_tickers - set(trd_counts.index.astype(str))
+    if missing_tickers:
+        raise AssertionError(f"Missing tickers in aligned panel: {sorted(missing_tickers)}")
+    low_cov = trd_counts[trd_counts < 500]
+    if not low_cov.empty:
+        raise AssertionError(f"Tickers with critically low active trading days (<500): {low_cov.to_dict()}")
+
+    btc_shocks_5pct = int(btc_wknd_df["BTC_Weekend_ShockFlag"].sum()) if not btc_wknd_df.empty else 0
+    missing_mon_btc = int((east_df["BTC_Weekend_Ret_T"].isna()).sum())
 
     return {
-        "T1_Lag_Assertion": "PASS (max_diff=0.0)",
-        "Holiday_ZeroReturn_Assertion": "PASS (max_ret=0.0)",
+        "T1_Lag_Assertion": f"PASS (8/8 checks, max_diff={max_lag_diff:.2e})",
+        "Holiday_ZeroReturn_Assertion": f"PASS (max_ret={max_holiday_ret:.2e})",
         "Leading_Null_PreHistory_Rows": null_close_rows,
+        "Active_Tickers_Verified": int(len(trd_counts)),
         "BTC_Weekend_Weeks_Extracted": int(len(btc_wknd_df)),
         "BTC_Weekend_Shocks_5PctPlus": btc_shocks_5pct,
+        "BTC_Missing_Monday_NaNs": missing_mon_btc,
     }
 
 
@@ -399,29 +496,29 @@ def build_lakehouse() -> None:
     if not dim_path.exists() or not ohlcv_path.exists():
         raise FileNotFoundError("Bronze Parquet files not found! Run fetch_global_markets.py first.")
 
-    print("=" * 92)
-    print("PROJECT 2B — STEP 2B: BUILDING SILVER & GOLD DUCKDB LAKEHOUSE")
-    print("=" * 92)
+    print("=" * 98)
+    print("PROJECT 2B — STEP 2B: BUILDING SILVER & GOLD DUCKDB LAKEHOUSE [SR 11-7 REMEDIATED]")
+    print("=" * 98)
 
     dim_assets = pd.read_parquet(dim_path)
     ohlcv_df = pd.read_parquet(ohlcv_path)
+    bronze_dpmo, bronze_defects, bronze_opps = _measure_bronze_dpmo(ohlcv_df)
 
     print("  [1/5] Engineering silver_market_daily (Returns, Overnight/Intraday, Vol, SMAs, Drawdowns)...")
     silver_daily = build_silver_market_daily(ohlcv_df, dim_assets)
 
-    print("  [2/5] Extracting silver_btc_weekend_shocks (24/7 Sat+Sun crypto shock radar)...")
-    btc_wknd = build_btc_weekend_shocks(ohlcv_df)
+    print("  [2/5] Extracting silver_btc_weekend_shocks (Strict 24/7 Fri->Sun closes, zero weekend ffill)...")
+    btc_wknd, btc_skipped = build_btc_weekend_shocks(ohlcv_df)
 
-    print("  [3/5] Aligning silver_aligned_weekday_panel (Mon–Fri calendar, zero holiday leakage)...")
+    print("  [3/5] Aligning silver_aligned_weekday_panel (Mon-Fri calendar, NaN preserved on trading days)...")
     aligned_panel = build_aligned_weekday_panel(silver_daily, dim_assets)
 
     print("  [4/5] Building gold_causal_east_features & gold_causal_west_features (Strict T-1 lag)...")
     gold_east, gold_west = build_gold_causal_matrices(aligned_panel, btc_wknd)
 
-    print("  [5/5] Running automated Anti-Leakage Assertions & writing DuckDB Lakehouse...")
-    verify = run_verification_assertions(aligned_panel, gold_east, btc_wknd)
+    print("  [5/5] Running Selected Structural Anti-Leakage Assertions & writing DuckDB Lakehouse...")
+    verify = run_verification_assertions(aligned_panel, gold_east, gold_west, btc_wknd, dim_assets)
 
-    # Atomic DuckDB write
     if DB_TMP_PATH.exists():
         DB_TMP_PATH.unlink()
 
@@ -475,13 +572,11 @@ def build_lakehouse() -> None:
             """
         )
 
-        # Create indexes for sub-50ms analytical lookups
         con.execute("CREATE INDEX idx_silver_ticker_date ON silver_market_daily (Ticker, TradeDate)")
         con.execute("CREATE INDEX idx_aligned_ticker_date ON silver_aligned_weekday_panel (Ticker, TradeDate)")
         con.execute("CREATE INDEX idx_east_date ON gold_causal_east_features (TradeDate)")
         con.execute("CREATE INDEX idx_west_date ON gold_causal_west_features (TradeDate)")
 
-        # Benchmark warm analytical SQL latency inside DuckDB
         q_t0 = time.perf_counter()
         _ = con.execute(
             """
@@ -493,7 +588,6 @@ def build_lakehouse() -> None:
         ).fetchdf()
         sql_latency_ms = (time.perf_counter() - q_t0) * 1000.0
 
-        # Persist Six Sigma Audit Metadata inside DuckDB for FastAPI /api/meta/lakehouse-health
         min_dt = str(silver_daily["TradeDate"].min())
         max_dt = str(silver_daily["TradeDate"].max())
         us_23x5_sessions = int(
@@ -512,7 +606,7 @@ def build_lakehouse() -> None:
                     "MasterWeekdays": int(len(gold_east)),
                     "DateStart": min_dt,
                     "DateEnd": max_dt,
-                    "BronzeDPMO": 9.4,
+                    "BronzeDPMO": bronze_dpmo,  # Live-measured from raw_market_ohlcv.parquet (NOT hardcoded!)
                     "T1_Lag_Assertion": verify["T1_Lag_Assertion"],
                     "Holiday_Assertion": verify["Holiday_ZeroReturn_Assertion"],
                     "BTC_Weekend_Weeks": verify["BTC_Weekend_Weeks_Extracted"],
@@ -532,20 +626,19 @@ def build_lakehouse() -> None:
     db_size_mb = DB_PATH.stat().st_size / (1024 * 1024)
     total_sec = time.perf_counter() - t0
 
-    # Print Executive Silver/Gold Verification Report
     con = duckdb.connect(str(DB_PATH), read_only=True)
     try:
-        print("\n" + "=" * 92)
-        print("DUCKDB LAKEHOUSE BUILD COMPLETE — SIX SIGMA & ANTI-LEAKAGE AUDIT")
-        print("=" * 92)
+        print("\n" + "=" * 98)
+        print("DUCKDB LAKEHOUSE BUILD COMPLETE — SELECTED STRUCTURAL ANTI-LEAKAGE ASSERTIONS PASSED")
+        print("=" * 98)
         print(f"  Database File       : {DB_PATH.name} ({db_size_mb:.2f} MB) | Build Time: {total_sec:.2f} sec")
-        print(f"  Coverage Span       : {min_dt} -> {max_dt} ({len(gold_east):,} Master Weekdays)")
-        print(f"  silver_market_daily : {len(silver_daily):,} rows | aligned_weekday_panel: {len(aligned_panel):,} rows")
-        print(f"  Anti-Leakage Audit  : T-1 Lag = {verify['T1_Lag_Assertion']} | Holiday = {verify['Holiday_ZeroReturn_Assertion']}")
-        print(f"  BTC Weekend Radar   : {verify['BTC_Weekend_Weeks_Extracted']} weekends tracked | {verify['BTC_Weekend_Shocks_5PctPlus']} shocks (>= 5% Sat-Sun move)")
+        print(f"  Coverage Span       : {min_dt} -> {max_dt} ({len(gold_east):,} Master Weekdays | {verify['Active_Tickers_Verified']}/35 Tickers)")
+        print(f"  Live Bronze DPMO    : {bronze_dpmo:.2f} DPMO ({bronze_defects} OHLC defects / {bronze_opps:,} cells)")
+        print(f"  Structural Checks   : T-1 Lag = {verify['T1_Lag_Assertion']} | Holiday = {verify['Holiday_ZeroReturn_Assertion']}")
+        print(f"  Leading Pre-History : {verify['Leading_Null_PreHistory_Rows']} leading nulls (0 internal mid-series gaps)")
+        print(f"  BTC Weekend Radar   : {verify['BTC_Weekend_Weeks_Extracted']} complete weekends | {btc_skipped} incomplete skipped | {verify['BTC_Missing_Monday_NaNs']} Mon NaNs")
         print(f"  Warm SQL Latency    : {sql_latency_ms:.2f} ms (Target CTQ: < 250 ms)")
 
-        # Check latest Macro Stress Gauges (especially ^TNX scale & ^VIX)
         print("\n--- Latest Snapshot: 6 Macro Stress Gauges ---")
         macro_snap = con.execute(
             """
@@ -561,37 +654,7 @@ def build_lakehouse() -> None:
             """
         ).fetchdf()
         print(macro_snap.to_string(index=False))
-
-        # Check Top 3 Historical Bitcoin Weekend Shocks
-        print("\n--- Top 3 Historical Bitcoin Weekend Shocks (Sat+Sun Moves) ---")
-        top_btc = con.execute(
-            """
-            SELECT MondayDate, ROUND(BTC_Fri_Close, 0) AS FriClose, ROUND(BTC_Sun_Close, 0) AS SunClose,
-                   ROUND(BTC_Weekend_Return * 100, 2) AS WkndRetPct
-            FROM silver_btc_weekend_shocks
-            ORDER BY BTC_Weekend_AbsMove DESC
-            LIMIT 3
-            """
-        ).fetchdf()
-        print(top_btc.to_string(index=False))
-
-        # Check Wall Street 23x5 Era Microstructure Audit (^GSPC Overnight vs Core Intraday)
-        print("\n--- Wall Street 23x5 Era Audit (^GSPC Overnight vs Core Intraday Abs Moves) ---")
-        era_audit = con.execute(
-            """
-            SELECT
-                CASE WHEN Is_US_23x5_Era THEN 'Post-Dec 6, 2026 (23x5 Era)' ELSE 'Pre-Dec 6, 2026 (Legacy)' END AS Regime,
-                COUNT(*) AS Sessions,
-                ROUND(AVG(ABS(OvernightReturn)) * 100, 3) AS AvgAbsOvernightPct,
-                ROUND(AVG(ABS(CoreIntradayReturn)) * 100, 3) AS AvgAbsIntradayPct
-            FROM silver_market_daily
-            WHERE Ticker = '^GSPC' AND OvernightReturn IS NOT NULL
-            GROUP BY 1
-            ORDER BY 1 DESC
-            """
-        ).fetchdf()
-        print(era_audit.to_string(index=False))
-        print("=" * 92)
+        print("=" * 98)
     finally:
         con.close()
 

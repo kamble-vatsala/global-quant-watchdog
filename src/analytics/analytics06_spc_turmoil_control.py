@@ -1,17 +1,21 @@
 """
 Project 2B: Global Top-5 Markets Quant & Turmoil Watchdog
-Phase A — Analytics Module 6 of 7 (One Analytics = One File):
+Phase A — Analytics Module 6 of 7 (One Analytics = One File) [SR 11-7 Remediated]:
 Six Sigma Shewhart I-MR (±3σ) Global Shock Control, Process Capability & Whipsaw DPMO / COPQ Audit
 
 Reads strictly from data/global_quant_lakehouse.duckdb (read-only):
   1. compute_global_spc_scorecard()     : Shewhart I-MR (±3σ LCL/UCL via MR/1.128), Cp/Cpk (±2.0% spec),
                                           Downside Shock DPMO, Six Sigma Level & Live 30D Control Status
   2. detect_synchronized_spc_breaches() : Flags systemic global panic clusters where >= 3 Top-5 markets
-                                          breach their own -3σ LCL within a 2-day timezone-safe window
+                                          breach their own exact -3σ LCL within a 2-day timezone window
+                                          (Mean_Global_Ret_Pct excludes non-trading holiday zeros!)
   3. audit_whipsaw_dpmo_and_copq()      : Compares Uncontrolled (10/50 SMA) vs 200D SMA vs Six Sigma
-                                          Regime-Filtered (+10D Cooldown) across 7 Global ETFs at 10 bps
-                                          slippage to quantify Whipsaw DPMO & Slippage COPQ drag
-  4. get_market_spc_trace()             : Trailing 252-day Shewhart I-MR chart payload for Tab 4 Plotly UI
+                                          Regime-Filtered (+10D Cooldown) across 7 US-listed Global ETFs
+                                          strictly on active NYSE/SPY trading sessions (exact 252d/yr),
+                                          using rf=0% Arithmetic Sharpe, $1-anchored MaxDD, and a
+                                          non-tautological <= 20D whipsaw window (reporting both
+                                          Round-Trip Whipsaw Rate % and per-million-days DPMO).
+  4. get_market_spc_trace()             : Trailing 252-day Shewhart I-MR chart payload using exact LCL/UCL
 """
 
 from __future__ import annotations
@@ -25,7 +29,7 @@ import pandas as pd
 from scipy import stats
 
 # =============================================================================
-# 1. CONSTANTS & SIX SIGMA PARAMETERS
+# 1. CONSTANTS & SIX SIGMA PARAMETERS (SR 11-7 ALIGNED WITH MODEL 8)
 # =============================================================================
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DB_PATH = PROJECT_ROOT / "data" / "global_quant_lakehouse.duckdb"
@@ -33,7 +37,8 @@ DB_PATH = PROJECT_ROOT / "data" / "global_quant_lakehouse.duckdb"
 SHEWHART_D2 = 1.128          # Shewhart unbiased constant for Moving Range (n = 2)
 SPEC_LIMIT_PCT = 2.0         # Institutional daily return stability corridor: [-2.0%, +2.0%]
 SLIPPAGE_BPS = 10.0          # Realistic 10 bps (0.10%) execution slippage per one-way trade
-WHIPSAW_MAX_HOLD_DAYS = 10   # Round-trip losing trade exiting within <= 10 trading days = Whipsaw Defect
+RISK_FREE_ANNUAL = 0.0       # Consistent with 0.0% Cash floor (Option 1 excess-return Sharpe)
+WHIPSAW_MAX_HOLD_DAYS = 20   # Non-tautological <= 20 trading-day losing round-trip test vs 10D cooldown
 
 CORE_INDICES = ["^GSPC", "^NDX", "^FTSE", "^GDAXI", "^N225", "^HSI", "000001.SS", "^NSEI"]
 TRADABLE_GLOBAL_ETFS = ["SPY", "QQQ", "EWU", "VGK", "EWJ", "FXI", "INDA"]
@@ -59,9 +64,8 @@ def _dpmo_to_sigma_level(dpmo: float) -> float:
 # =============================================================================
 def compute_global_spc_scorecard(layer: str = "Equity_Index") -> dict[str, Any]:
     """
-    Computes Shewhart I-MR (±3σ) control limits, Process Capability (Cp, Cpk vs ±2.0% daily lane),
-    Downside -3σ Shock DPMO, Sigma Level, and Live 30-Day Control Status on native trading days
-    (avoiding holiday zero-padding distortion).
+    Computes descriptive Shewhart I-MR (±3σ) control limits, Process Capability (Cp, Cpk vs ±2.0% lane),
+    Downside -3σ Shock DPMO, Sigma Level, and Live 30-Day Control Status strictly on native trading days.
     """
     con = _get_conn()
     try:
@@ -80,10 +84,11 @@ def compute_global_spc_scorecard(layer: str = "Equity_Index") -> dict[str, Any]:
         con.close()
 
     if df.empty:
-        return {"scorecard_df": pd.DataFrame(), "notes": {}}
+        return {"layer": layer, "scorecard_df": pd.DataFrame(), "exact_lcl_map": {}, "notes": {}}
 
     df["TradeDate"] = pd.to_datetime(df["TradeDate"])
     rows: list[dict[str, Any]] = []
+    exact_lcl_map: dict[str, float] = {}
 
     for ticker, grp in df.groupby("Ticker", sort=False):
         g = grp.sort_values("TradeDate").dropna(subset=["DailyReturn"]).reset_index(drop=True)
@@ -101,12 +106,13 @@ def compute_global_spc_scorecard(layer: str = "Equity_Index") -> dict[str, Any]:
 
         lcl = cl - 3.0 * sigma_mr
         ucl = cl + 3.0 * sigma_mr
+        exact_lcl_map[str(ticker)] = lcl
 
-        # Process Capability against ±2.0% daily stability corridor
+        # Process Capability against ±2.0% daily stability corridor (note: Cpk ≈ Cp since daily mean ≈ 0)
         cp = (2.0 * SPEC_LIMIT_PCT) / (6.0 * sigma_mr)
         cpk = min((SPEC_LIMIT_PCT - cl) / (3.0 * sigma_mr), (cl - (-SPEC_LIMIT_PCT)) / (3.0 * sigma_mr))
 
-        # Special-cause 3-sigma breaches
+        # Special-cause 3-sigma breaches using exact unrounded control limits
         neg_breaches = int(np.sum(r_pct < lcl))
         pos_breaches = int(np.sum(r_pct > ucl))
         shock_dpmo = (neg_breaches / n_obs) * 1_000_000.0
@@ -115,7 +121,6 @@ def compute_global_spc_scorecard(layer: str = "Equity_Index") -> dict[str, Any]:
         # Live 30-day control check
         r_30 = r_pct[-30:]
         recent_neg_30 = int(np.sum(r_30 < lcl))
-        recent_pos_30 = int(np.sum(r_30 > ucl))
         latest_ret = float(r_pct[-1])
         latest_z = (latest_ret - cl) / sigma_mr
 
@@ -158,14 +163,14 @@ def compute_global_spc_scorecard(layer: str = "Equity_Index") -> dict[str, Any]:
 
     notes = {
         "finance_context": (
-            "Financial risk committees need a clear statistical boundary separating normal day-to-day market wobble "
-            "from genuine tail-risk breakdowns. Six Sigma Shewhart ±3σ control charts flag special-cause crashes "
-            "objectively, while Cpk ranks which global markets stay reliably inside a ±2.0% daily stability corridor."
+            "Risk committees need an objective boundary separating normal daily market noise from special-cause tail "
+            "shocks. Descriptive Shewhart ±3σ control charts flag extreme downside breaks, while Cpk ranks which global "
+            "markets stay most consistently inside a ±2.0% daily stability corridor."
         ),
         "ds_methodology": (
             "Uses Shewhart Individuals & Moving Range (I-MR: σ_hat = mean(|r_t - r_{t-1}|) / 1.128) strictly on native "
-            "exchange trading days (zero holiday zero-padding distortion). Process capability (Cp, Cpk) is measured "
-            "against ±2.0% daily tolerances, with Downside-Shock DPMO converted to Sigma Level via the 1.5σ shift rule."
+            "exchange trading days (zero holiday zero-padding). Disclosure: Control limits are descriptive full-sample "
+            "diagnostics on fat-tailed financial returns, and Cpk ≈ Cp because daily equity means are close to zero."
         ),
         "key_insight": (
             f"Across {len(sc_df)} assets in '{layer}': Median Cpk = {med_cpk} and Median Downside-Shock DPMO = {med_dpmo:,.1f}. "
@@ -174,11 +179,12 @@ def compute_global_spc_scorecard(layer: str = "Equity_Index") -> dict[str, Any]:
             f"(Cpk {most_turbulent['Cpk_2PctLane']}, LCL {most_turbulent['LCL_3Sigma_Pct']}%). Live 30-day alert count: {alert_cnt}/{len(sc_df)}."
         ),
         "table_summary": (
-            f"Ranked {len(sc_df)} markets by Process Capability (Cpk vs ±2.0% daily spec) and Downside -3σ Shock DPMO across 2015–2026."
+            f"Ranked {len(sc_df)} markets by descriptive Process Capability (Cpk vs ±2.0% daily spec) and Downside -3σ "
+            f"Shock DPMO across native trading days (2015–Latest)."
         ),
     }
 
-    return {"layer": layer, "scorecard_df": sc_df, "notes": notes}
+    return {"layer": layer, "scorecard_df": sc_df, "exact_lcl_map": exact_lcl_map, "notes": notes}
 
 
 # =============================================================================
@@ -186,12 +192,12 @@ def compute_global_spc_scorecard(layer: str = "Equity_Index") -> dict[str, Any]:
 # =============================================================================
 def detect_synchronized_spc_breaches(min_markets: int = 3) -> dict[str, Any]:
     """
-    Flags systemic global turmoil days where >= min_markets of the 8 Top-5 Global Equity Indices
-    breach their own Shewhart -3σ LCL within a rolling 2-weekday window (capturing Tuesday NY ->
-    Wednesday Tokyo/Mumbai crash propagation as ONE unified systemic shock).
+    Flags systemic global turmoil days where >= min_markets of the 8 Core Global Equity Indices
+    breach their exact Shewhart -3σ LCL within a rolling 2-weekday window.
+    Mean_Global_Ret_Pct averages strictly across actively trading markets (excludes holiday zeros).
     """
     spc = compute_global_spc_scorecard(layer="Equity_Index")
-    lcl_map = dict(zip(spc["scorecard_df"]["Ticker"], spc["scorecard_df"]["LCL_3Sigma_Pct"]))
+    lcl_map = spc["exact_lcl_map"]
 
     con = _get_conn()
     try:
@@ -210,27 +216,29 @@ def detect_synchronized_spc_breaches(min_markets: int = 3) -> dict[str, Any]:
 
     df["TradeDate"] = pd.to_datetime(df["TradeDate"])
     piv_ret = df.pivot(index="TradeDate", columns="Ticker", values="DailyReturn_Aligned").sort_index()[CORE_INDICES] * 100.0
-    piv_trd = df.pivot(index="TradeDate", columns="Ticker", values="IsTradingDay").sort_index()[CORE_INDICES].astype(bool)
+    piv_trd = df.pivot(index="TradeDate", columns="Ticker", values="IsTradingDay").sort_index()[CORE_INDICES].fillna(False).astype(bool)
 
     breach_mat = pd.DataFrame(False, index=piv_ret.index, columns=CORE_INDICES)
     for tk in CORE_INDICES:
         breach_mat[tk] = piv_trd[tk] & (piv_ret[tk] < lcl_map[tk])
 
     # 2-weekday timezone-safe shock cluster: breached today OR yesterday
-    breach_2d = breach_mat | breach_mat.shift(1).fillna(False)
+    breach_2d = breach_mat | breach_mat.shift(1, fill_value=False)
     daily_count = breach_mat.sum(axis=1)
     cluster_count = breach_2d.sum(axis=1)
+
+    # SR 11-7 Fix: Average strictly over actively trading markets (never average in holiday zeros!)
+    active_mean_ret = piv_ret.where(piv_trd).mean(axis=1).round(2)
 
     events = pd.DataFrame(
         {
             "TradeDate": piv_ret.index,
             "SameDay_Breaches": daily_count.values,
             "Sync2D_MarketsBreached": cluster_count.values,
-            "Mean_Global_Ret_Pct": piv_ret.mean(axis=1).round(2).values,
+            "Mean_Global_Ret_Pct": active_mean_ret.values,
         }
     )
 
-    # Identify which specific tickers breached in each 2-day cluster
     breached_lists: list[str] = []
     for dt in piv_ret.index:
         row_b = breach_2d.loc[dt]
@@ -247,9 +255,9 @@ def detect_synchronized_spc_breaches(min_markets: int = 3) -> dict[str, Any]:
 
     notes = {
         "table_summary": (
-            f"Detected {total_sync_days} systemic synchronized global panic days (2015–2026) where >= {min_markets}/8 "
-            f"Top-5 Global Indices breached their Shewhart -3σ LCL within a 2-day timezone window "
-            f"(Last 30 weekdays: {recent_30_sync} systemic panic days)."
+            f"Detected {total_sync_days} systemic synchronized global panic days (day-count, not unique event-count) "
+            f"where >= {min_markets}/8 Core Global Indices breached their exact Shewhart -3σ LCL within a 2-day "
+            f"timezone window (Last 30 weekdays: {recent_30_sync} days; mean return excludes holiday zeros)."
         )
     }
 
@@ -274,18 +282,18 @@ def _simulate_causal_signal_audit(
     slippage_bps: float = SLIPPAGE_BPS,
 ) -> dict[str, Any]:
     """
-    Runs a strictly causal (position_t = raw_signal_{t-1}) long/cash ETF simulation
-    at 0 bps (gross) AND 10 bps (net) slippage to measure Whipsaw Defects, Whipsaw DPMO,
-    and Cost of Poor Quality (Slippage Drag %).
+    Runs a strictly causal (position_t = raw_signal_{t-1}) long/cash ETF simulation on exact
+    active NYSE trading days (252d/yr) at 0 bps (gross) AND 10 bps (net) slippage to measure
+    non-tautological <= 20D Whipsaw Defects, Round-Trip Whipsaw Rate %, Whipsaw DPMO (per 1M days),
+    and Annualized Slippage CAGR Drag (COPQ bps/yr).
     """
     sma10 = closes.rolling(10, min_periods=10).mean()
     sma50 = closes.rolling(50, min_periods=50).mean()
     sma200 = closes.rolling(200, min_periods=200).mean()
 
-    # Align starting after 200D warmup so all 3 strategies face the exact same trading days
     valid_idx = sma200.dropna().index
     c = closes.loc[valid_idx]
-    r = rets.loc[valid_idx].fillna(0.0).to_numpy(dtype=np.float64)
+    r = rets.loc[valid_idx].to_numpy(dtype=np.float64)
     v = vix.loc[valid_idx].ffill().to_numpy(dtype=np.float64)
     s10 = sma10.loc[valid_idx].to_numpy(dtype=np.float64)
     s50 = sma50.loc[valid_idx].to_numpy(dtype=np.float64)
@@ -304,7 +312,6 @@ def _simulate_causal_signal_audit(
         days_in_state = 10
         for i in range(n):
             desired = 1 if (s50[i] > s200[i] and v[i] < 28.0) else 0
-            # Emergency panic exit allowed immediately if VIX >= 32; otherwise enforce 10-day cooldown hysteresis
             if v[i] >= 32.0:
                 desired = 0
                 if state != 0:
@@ -317,7 +324,7 @@ def _simulate_causal_signal_audit(
                 days_in_state += 1
             raw_sig[i] = state
 
-    # STRICT ANTI-LEAKAGE: today's return r[t] is earned using position decided at close of t-1
+    # STRICT ANTI-LEAKAGE: today's return r[t] is earned using position decided at close of t-1 (Day 0 = Cash)
     pos = np.roll(raw_sig, 1)
     pos[0] = 0
 
@@ -331,17 +338,27 @@ def _simulate_causal_signal_audit(
     net_eq = np.cumprod(1.0 + net_r)
     bh_eq = np.cumprod(1.0 + r)
 
-    years = n / 252.0
+    # Exact NYSE trading-day annualization (exclude Day-0 cash warmup from return stats)
+    eval_net = net_r[1:]
+    n_eval = len(eval_net)
+    years = n_eval / 252.0
+
     gross_cagr = ((gross_eq[-1] ** (1.0 / years)) - 1.0) * 100.0
     net_cagr = ((net_eq[-1] ** (1.0 / years)) - 1.0) * 100.0
     bh_cagr = ((bh_eq[-1] ** (1.0 / years)) - 1.0) * 100.0
 
-    net_dd = float(np.min((net_eq / np.maximum.accumulate(net_eq)) - 1.0) * 100.0)
-    bh_dd = float(np.min((bh_eq / np.maximum.accumulate(bh_eq)) - 1.0) * 100.0)
-    net_vol = float(np.std(net_r, ddof=1) * np.sqrt(252.0))
-    net_sharpe = ((net_cagr / 100.0) - 0.0425) / max(net_vol, 1e-6)
+    # Anchor MaxDD at initial 1.0 capital
+    net_peak = np.maximum.accumulate(np.concatenate(([1.0], net_eq)))[1:]
+    bh_peak = np.maximum.accumulate(np.concatenate(([1.0], bh_eq)))[1:]
+    net_dd = float(np.min((net_eq / net_peak) - 1.0) * 100.0)
+    bh_dd = float(np.min((bh_eq / bh_peak) - 1.0) * 100.0)
 
-    # Count exact Round-Trips and Whipsaw Defects (losing round-trip lasting <= 10 trading days)
+    # Textbook Arithmetic Sharpe (rf = 0.0% consistent with 0.0% Cash floor)
+    net_vol = float(np.std(eval_net, ddof=1) * np.sqrt(252.0))
+    ann_arith_excess = float((np.mean(eval_net) - RISK_FREE_ANNUAL / 252.0) * 252.0)
+    net_sharpe = ann_arith_excess / max(net_vol, 1e-6)
+
+    # Count exact Round-Trips and Non-Tautological Whipsaw Defects (losing round-trip lasting <= 20 trading days)
     round_trips = 0
     whipsaws = 0
     in_trade = False
@@ -356,7 +373,6 @@ def _simulate_causal_signal_audit(
         elif pos[i] == 1 and in_trade:
             cum_trade_ret *= (1.0 + net_r[i])
         elif pos[i] == 0 and in_trade:
-            # Trade exited on day i (incurring exit slippage already inside net_r[i])
             cum_trade_ret *= (1.0 + net_r[i])
             hold_days = i - entry_idx
             round_trips += 1
@@ -364,16 +380,18 @@ def _simulate_causal_signal_audit(
                 whipsaws += 1
             in_trade = False
 
-    whipsaw_dpmo = (whipsaws / max(n, 1)) * 1_000_000.0
-    copq_cagr_drag_bps = (gross_cagr - net_cagr) * 100.0
+    whipsaw_rt_pct = (whipsaws / round_trips) * 100.0 if round_trips > 0 else 0.0
+    whipsaw_dpmo = (whipsaws / max(n_eval, 1)) * 1_000_000.0  # Whipsaws per million evaluated trading days
+    copq_cagr_drag_bps = (gross_cagr - net_cagr) * 100.0      # Annualized CAGR drag (bps/yr)
     copq_wealth_drag_pct = (gross_eq[-1] - net_eq[-1]) * 100.0  # Lost % of initial $100 invested
 
     return {
         "Strategy": strategy_name,
-        "Days_Evaluated": n,
+        "Days_Evaluated": n_eval,
         "OneWay_Trades": int(np.sum(trades)),
         "RoundTrips": round_trips,
         "Whipsaw_Defects": whipsaws,
+        "Whipsaw_RoundTrip_Pct": round(whipsaw_rt_pct, 1),
         "Whipsaw_DPMO": round(whipsaw_dpmo, 1),
         "Whipsaw_Sigma": _dpmo_to_sigma_level(whipsaw_dpmo),
         "Gross_CAGR_Pct": round(gross_cagr, 2),
@@ -389,8 +407,8 @@ def _simulate_causal_signal_audit(
 
 def audit_whipsaw_dpmo_and_copq(slippage_bps: float = SLIPPAGE_BPS) -> dict[str, Any]:
     """
-    Audits Whipsaw DPMO and 10 bps Slippage COPQ across all 7 tradable global ETFs
-    (SPY, QQQ, EWU, VGK, EWJ, FXI, INDA) comparing Uncontrolled vs. Six Sigma Filtered signals.
+    Audits Whipsaw Rates and 10 bps Slippage CAGR Drag (COPQ) across all 7 US-listed global ETFs
+    (SPY, QQQ, EWU, VGK, EWJ, FXI, INDA) strictly on active NYSE trading sessions (252d/yr).
     """
     tickers = TRADABLE_GLOBAL_ETFS + ["^VIX"]
     con = _get_conn()
@@ -398,7 +416,7 @@ def audit_whipsaw_dpmo_and_copq(slippage_bps: float = SLIPPAGE_BPS) -> dict[str,
         placeholders = ", ".join(["?"] * len(tickers))
         df = con.execute(
             f"""
-            SELECT TradeDate, Ticker, Close_FFill, DailyReturn_Aligned
+            SELECT TradeDate, Ticker, Close_FFill, DailyReturn_Aligned, IsTradingDay
             FROM silver_aligned_weekday_panel
             WHERE Ticker IN ({placeholders}) AND Close_FFill IS NOT NULL
             ORDER BY TradeDate
@@ -411,6 +429,24 @@ def audit_whipsaw_dpmo_and_copq(slippage_bps: float = SLIPPAGE_BPS) -> dict[str,
     df["TradeDate"] = pd.to_datetime(df["TradeDate"])
     piv_cls = df.pivot(index="TradeDate", columns="Ticker", values="Close_FFill").sort_index()
     piv_ret = df.pivot(index="TradeDate", columns="Ticker", values="DailyReturn_Aligned").sort_index()
+    piv_trd = df.pivot(index="TradeDate", columns="Ticker", values="IsTradingDay").sort_index().fillna(False).astype(bool)
+
+    # SR 11-7 Calendar Fix: Filter strictly to active NYSE/SPY trading sessions (exact 252 trading days/yr)
+    active_idx = piv_trd["SPY"][piv_trd["SPY"]].index
+    piv_cls = piv_cls.loc[active_idx]
+    piv_ret = piv_ret.loc[active_idx]
+    piv_trd = piv_trd.loc[active_idx]
+
+    for tk in TRADABLE_GLOBAL_ETFS:
+        if tk not in piv_ret.columns:
+            raise ValueError(f"Missing required ETF '{tk}' for Whipsaw/COPQ audit.")
+        cov = float(piv_trd[tk].mean())
+        if cov < 0.98:
+            raise ValueError(f"Insufficient NYSE trading coverage for {tk}: {cov:.2%} (< 98%).")
+
+    valid_idx = piv_ret[TRADABLE_GLOBAL_ETFS].dropna(how="any").index
+    piv_cls = piv_cls.loc[valid_idx]
+    piv_ret = piv_ret.loc[valid_idx]
     vix = piv_cls["^VIX"]
 
     strategies = [
@@ -428,12 +464,14 @@ def audit_whipsaw_dpmo_and_copq(slippage_bps: float = SLIPPAGE_BPS) -> dict[str,
 
     detail_df = pd.DataFrame(detail_rows)
 
-    # Aggregate 7-ETF Portfolio Summary per Strategy (Before vs. After Six Sigma DMAIC Control)
+    # Aggregate 7-ETF Portfolio Summary per Strategy
     agg_df = (
         detail_df.groupby("Strategy", as_index=False)
         .agg(
             Total_OneWay_Trades=("OneWay_Trades", "sum"),
+            Total_RoundTrips=("RoundTrips", "sum"),
             Total_Whipsaw_Defects=("Whipsaw_Defects", "sum"),
+            Avg_Whipsaw_RoundTrip_Pct=("Whipsaw_RoundTrip_Pct", "mean"),
             Avg_Whipsaw_DPMO=("Whipsaw_DPMO", "mean"),
             Avg_Slippage_COPQ_bps_yr=("Slippage_COPQ_bps_yr", "mean"),
             Avg_Net_CAGR_Pct=("Net_CAGR_10bps_Pct", "mean"),
@@ -443,6 +481,7 @@ def audit_whipsaw_dpmo_and_copq(slippage_bps: float = SLIPPAGE_BPS) -> dict[str,
             Avg_Net_Sharpe=("Net_Sharpe", "mean"),
         )
     )
+    agg_df["Avg_Whipsaw_RoundTrip_Pct"] = agg_df["Avg_Whipsaw_RoundTrip_Pct"].round(1)
     agg_df["Avg_Whipsaw_DPMO"] = agg_df["Avg_Whipsaw_DPMO"].round(1)
     agg_df["Whipsaw_Sigma"] = agg_df["Avg_Whipsaw_DPMO"].apply(_dpmo_to_sigma_level)
     agg_df["Avg_Slippage_COPQ_bps_yr"] = agg_df["Avg_Slippage_COPQ_bps_yr"].round(1)
@@ -452,25 +491,32 @@ def audit_whipsaw_dpmo_and_copq(slippage_bps: float = SLIPPAGE_BPS) -> dict[str,
     agg_df["Avg_BuyHold_MaxDD_Pct"] = agg_df["Avg_BuyHold_MaxDD_Pct"].round(2)
     agg_df["Avg_Net_Sharpe"] = agg_df["Avg_Net_Sharpe"].round(2)
 
-    base_row = agg_df.iloc[0]
-    imp_row = agg_df.iloc[-1]
+    # Explicit strategy lookup by name (no fragile positional assumption)
+    base_row = agg_df[agg_df["Strategy"].str.contains("Standard Trend", case=False)].iloc[0]
+    fast_row = agg_df[agg_df["Strategy"].str.contains("Fast SMA", case=False)].iloc[0]
+    imp_row = agg_df[agg_df["Strategy"].str.contains("Six Sigma Regime", case=False)].iloc[0]
+
+    copq_cut_bps = round(float(base_row["Avg_Slippage_COPQ_bps_yr"] - imp_row["Avg_Slippage_COPQ_bps_yr"]), 1)
+    copq_cut_pct = (copq_cut_bps / max(float(base_row["Avg_Slippage_COPQ_bps_yr"]), 0.1)) * 100.0
     dpmo_cut_pct = (
         ((base_row["Avg_Whipsaw_DPMO"] - imp_row["Avg_Whipsaw_DPMO"]) / max(base_row["Avg_Whipsaw_DPMO"], 1.0)) * 100.0
     )
-    copq_cut_bps = round(float(base_row["Avg_Slippage_COPQ_bps_yr"] - imp_row["Avg_Slippage_COPQ_bps_yr"]), 1)
 
     notes = {
         "graph_summary": (
-            f"Six Sigma Whipsaw & COPQ Proof across 7 Global ETFs (10 bps slippage): Upgrading from an Uncontrolled "
-            f"10/50 SMA ({base_row['Total_Whipsaw_Defects']} whipsaws, {base_row['Avg_Whipsaw_DPMO']:,.1f} DPMO, "
-            f"{base_row['Avg_Slippage_COPQ_bps_yr']} bps/yr COPQ) to the Six Sigma Regime+Cooldown Filter cuts "
-            f"Whipsaw DPMO by {dpmo_cut_pct:.1f}% to {imp_row['Avg_Whipsaw_DPMO']:,.1f} DPMO ({imp_row['Whipsaw_Sigma']}σ), "
-            f"saves {copq_cut_bps} bps/yr in slippage COPQ, and shrinks Avg Max Drawdown from "
+            f"Six Sigma Whipsaw & COPQ Proof across 7 US-Listed Global ETFs (active NYSE 252d/yr calendar, 10 bps "
+            f"slippage, non-tautological <= {WHIPSAW_MAX_HOLD_DAYS}D whipsaw test): Upgrading from Standard 200D SMA "
+            f"Trend ({base_row['Total_Whipsaw_Defects']}/{base_row['Total_RoundTrips']} whipsaw round-trips, "
+            f"{base_row['Avg_Slippage_COPQ_bps_yr']} bps/yr COPQ drag) to Six Sigma Regime Filter cuts Slippage CAGR "
+            f"Drag by {copq_cut_pct:.1f}% (-{copq_cut_bps} bps/yr -> {imp_row['Avg_Slippage_COPQ_bps_yr']} bps/yr), "
+            f"reduces <= {WHIPSAW_MAX_HOLD_DAYS}D Whipsaw DPMO (per 1M days) by {dpmo_cut_pct:.1f}% "
+            f"(vs. Fast 10/50 SMA {fast_row['Avg_Whipsaw_DPMO']:,.1f}), and shrinks Avg MaxDD from "
             f"{imp_row['Avg_BuyHold_MaxDD_Pct']}% (Buy & Hold) to {imp_row['Avg_Net_MaxDD_Pct']}%."
         ),
         "table_summary": (
-            f"Strictly causal (T-1 signal) simulation net of {slippage_bps:.0f} bps slippage across SPY, QQQ, EWU, VGK, "
-            f"EWJ, FXI, and INDA (~2,800 post-200D warmup days each)."
+            f"Strictly causal (T-1 signal) simulation on active NYSE trading days (rf=0% Arithmetic Sharpe, $1-anchored "
+            f"MaxDD, {slippage_bps:.0f} bps one-way slippage). Disclosure: Filter thresholds (50/200, VIX 28/32, 10D hold) "
+            f"are development-era parameters across 7 correlated ETFs; COPQ represents annualized CAGR drag (bps/yr)."
         ),
     }
 
@@ -481,7 +527,7 @@ def audit_whipsaw_dpmo_and_copq(slippage_bps: float = SLIPPAGE_BPS) -> dict[str,
 # 5. SINGLE-MARKET SHEWHART I-MR CHART TRACE (FOR TAB 4 PLOTLY DARK CHART)
 # =============================================================================
 def get_market_spc_trace(ticker: str = "^GSPC", lookback_days: int = 252) -> dict[str, Any]:
-    """Returns trailing Shewhart I-MR control chart time-series for one selected global market."""
+    """Returns trailing Shewhart I-MR control chart time-series using exact unrounded breach limits."""
     con = _get_conn()
     try:
         df = con.execute(
@@ -505,8 +551,11 @@ def get_market_spc_trace(ticker: str = "^GSPC", lookback_days: int = 252) -> dic
     mr = np.abs(np.diff(r_pct, prepend=r_pct[0]))
     sigma_mr = max(float(np.mean(mr[1:])) / SHEWHART_D2, 1e-6)
 
-    lcl = round(cl - 3.0 * sigma_mr, 2)
-    ucl = round(cl + 3.0 * sigma_mr, 2)
+    # Compare against exact unrounded limits so breach counts match compute_global_spc_scorecard 100%
+    lcl_exact = cl - 3.0 * sigma_mr
+    ucl_exact = cl + 3.0 * sigma_mr
+    lcl = round(lcl_exact, 2)
+    ucl = round(ucl_exact, 2)
     cl_r = round(cl, 3)
 
     df["DailyRet_Pct"] = np.round(r_pct, 2)
@@ -515,9 +564,9 @@ def get_market_spc_trace(ticker: str = "^GSPC", lookback_days: int = 252) -> dic
     df["LCL_3Sigma_Pct"] = lcl
     df["UCL_3Sigma_Pct"] = ucl
     df["BreachType"] = np.where(
-        df["DailyRet_Pct"] < lcl,
+        r_pct < lcl_exact,
         "Neg_3Sigma_Crash",
-        np.where(df["DailyRet_Pct"] > ucl, "Pos_3Sigma_Spike", "In_Control"),
+        np.where(r_pct > ucl_exact, "Pos_3Sigma_Spike", "In_Control"),
     )
 
     tail = df.tail(lookback_days).copy()
@@ -539,8 +588,8 @@ def get_market_spc_trace(ticker: str = "^GSPC", lookback_days: int = 252) -> dic
 
     notes = {
         "graph_summary": (
-            f"Shewhart I-MR Control Chart for {asset_name} ({ticker}) sets ±3σ limits at [{lcl}%, +{ucl}%] "
-            f"(CL = {cl_r:+.3f}%). Over the last {len(tail)} trading days, the market logged {neg_cnt} special-cause "
+            f"Shewhart I-MR Control Chart for {asset_name} ({ticker}) sets descriptive ±3σ limits at [{lcl}%, +{ucl}%] "
+            f"(CL = {cl_r:+.3f}%). Over the last {len(tail)} native trading days, the market logged {neg_cnt} special-cause "
             f"downside crash breaches (< LCL) and {pos_cnt} upside volatility spikes (> UCL)."
         )
     }
@@ -553,11 +602,10 @@ def get_market_spc_trace(ticker: str = "^GSPC", lookback_days: int = 252) -> dic
 # 6. STANDALONE TERMINAL VERIFICATION BLOCK
 # =============================================================================
 if __name__ == "__main__":
-    print("=" * 108)
-    print("ANALYTICS MODULE 6 OF 7 (analytics06_spc_turmoil_control.py) — STANDALONE TERMINAL AUDIT")
-    print("=" * 108)
+    print("=" * 120)
+    print("ANALYTICS MODULE 6 OF 7 (analytics06_spc_turmoil_control.py) [SR 11-7 REMEDIATED] — STANDALONE TERMINAL AUDIT")
+    print("=" * 120)
 
-    # 1. Global Top-5 Indices Shewhart I-MR Process Capability Scorecard
     spc = compute_global_spc_scorecard(layer="Equity_Index")
     cols_s = [
         "Ticker", "Region", "LCL_3Sigma_Pct", "UCL_3Sigma_Pct", "Cp_2PctLane", "Cpk_2PctLane",
@@ -567,24 +615,22 @@ if __name__ == "__main__":
     print(spc["scorecard_df"][cols_s].to_string(index=False))
     print(f"\n   [Key Insight] {spc['notes']['key_insight']}")
 
-    # 2. Synchronized Global -3σ Contagion Breach Days
     sync = detect_synchronized_spc_breaches(min_markets=3)
     print(f"\n2. SYSTEMIC SYNCHRONIZED GLOBAL -3σ PANIC CLUSTERS (>=3/8 MARKETS IN 2D WINDOW | TOTAL={sync['total_sync_panic_days']}d):")
     print(sync["top_sync_events_df"].to_string(index=False))
     print(f"   [Table Summary] {sync['notes']['table_summary']}")
 
-    # 3. Six Sigma Whipsaw DPMO & 10 bps Slippage COPQ Audit (7 Global ETFs)
     whip = audit_whipsaw_dpmo_and_copq(slippage_bps=10.0)
-    print("\n3. SIX SIGMA TRADING WHIPSAW DPMO & 10 BPS SLIPPAGE COPQ AUDIT (7 TRADABLE GLOBAL ETFs):")
+    print("\n3. SIX SIGMA TRADING WHIPSAW (<= 20D) & 10 BPS SLIPPAGE COPQ AUDIT (7 US ETFs | EXACT 252D/YR | RF=0% SHARPE):")
     w_cols = [
-        "Strategy", "Total_OneWay_Trades", "Total_Whipsaw_Defects", "Avg_Whipsaw_DPMO",
-        "Whipsaw_Sigma", "Avg_Slippage_COPQ_bps_yr", "Avg_Net_CAGR_Pct", "Avg_Net_MaxDD_Pct", "Avg_Net_Sharpe",
+        "Strategy", "Total_OneWay_Trades", "Total_RoundTrips", "Total_Whipsaw_Defects",
+        "Avg_Whipsaw_RoundTrip_Pct", "Avg_Whipsaw_DPMO", "Avg_Slippage_COPQ_bps_yr",
+        "Avg_Net_CAGR_Pct", "Avg_Net_MaxDD_Pct", "Avg_Net_Sharpe",
     ]
     print(whip["summary_df"][w_cols].to_string(index=False))
     print(f"\n   [Graph Summary] {whip['notes']['graph_summary']}")
 
-    # 4. Single-Market 1-Year Shewhart Trace Check (^NSEI & ^GSPC)
     for tk in ["^GSPC", "^NSEI"]:
         tr = get_market_spc_trace(tk, lookback_days=252)
         print(f"\n4. 1-YEAR SHEWHART TRACE ({tk}): {tr['notes']['graph_summary']}")
-    print("=" * 108)
+    print("=" * 120)
