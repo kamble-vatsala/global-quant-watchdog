@@ -1,0 +1,35 @@
+# Version Control & CI/CD Metadata (not needed inside runtime container)
+.git/
+.github/
+.gitignore
+
+# Local Python Virtual Environments & Bytecode Caches
+venv/
+.venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local Data Artifacts (fresh verified DuckDB built cleanly during image build)
+data/
+
+# Secrets, Credentials & Local Environment Files (NEVER bake into container!)
+.env
+.env.*
+*.pem
+*.key
+*service-account*.json
+*credentials*.json
+gcp-key.json
+
+# IDE, OS & Temporary Files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
