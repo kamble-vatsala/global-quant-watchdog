@@ -37,7 +37,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DB_PATH = PROJECT_ROOT / "data" / "global_quant_lakehouse.duckdb"
 
 BELLWETHERS = ["NVDA", "AAPL", "JPM", "XOM", "TSM", "RELIANCE.NS"]
-RISK_FREE_RATE_ANNUAL = 0.0425
+RISK_FREE_RATE_ANNUAL = 0.0  # Consistent with A01/A06/M08/M09 across USD & INR bellwethers
 NEWS_CACHE_TTL_SECONDS = 1800  # 30-minute TTL cache to prevent Yahoo Finance rate-limiting
 
 # In-memory TTL cache: {ticker: (epoch_timestamp, list_of_article_dicts)}
@@ -170,10 +170,13 @@ def get_bellwether_scorecard(rf_rate: float = RISK_FREE_RATE_ANNUAL) -> dict[str
         cagr_full = round(cagr_dec * 100.0, 2)
         ann_vol = float(np.std(rets, ddof=1) * np.sqrt(252.0))
         sharpe = round((cagr_dec - rf_rate) / max(ann_vol, 1e-6), 2)
+        sharpe = 0.0 if sharpe == 0 else sharpe
 
-        neg_r = rets[rets < 0.0]
-        down_dev = float(np.sqrt(np.mean(neg_r ** 2)) * np.sqrt(252.0)) if len(neg_r) > 5 else np.nan
+        down_sq = np.minimum(rets, 0.0) ** 2
+        down_dev = float(np.sqrt(np.mean(down_sq)) * np.sqrt(252.0)) if len(rets) > 20 else np.nan
         sortino = round((cagr_dec - rf_rate) / down_dev, 2) if (np.isfinite(down_dev) and down_dev > 1e-6) else None
+        if sortino == 0:
+            sortino = 0.0
 
         max_dd = round(float(g["DrawdownPct"].min()) * 100.0, 2)
         curr_dd = round(float(latest["DrawdownPct"]) * 100.0, 2)
@@ -240,7 +243,7 @@ def get_bellwether_scorecard(rf_rate: float = RISK_FREE_RATE_ANNUAL) -> dict[str
             f"{lag_ytd['Ret_YTD_Pct']:+.2f}% YTD (CurrentDD {lag_ytd['CurrentDD_Pct']}%). Currently {above_200}/6 "
             f"systemic bellwethers trade above their 200-day SMA."
         ),
-        "table_summary": "All 6 systemic bellwethers evaluated on dividend/split-adjusted Total Return (2015–2026) with Home-Index Beta.",
+        "table_summary": "All 6 systemic bellwethers evaluated on dividend/split-adjusted Total Return (2015–2026) with Home-Index Beta (rf = 0.0% excess-return Sharpe & All-N Sortino across USD/INR tickers).",
     }
     return {"scorecard_df": sc_df, "notes": notes}
 

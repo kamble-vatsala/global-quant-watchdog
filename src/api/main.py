@@ -31,6 +31,9 @@ from fastapi.staticfiles import StaticFiles
 
 from src.api.api_utils import PROJECT_ROOT
 from src.api.router_analytics import (
+    _cached_a01_23x5,
+    _cached_a01_animation,
+    _cached_a01_race,
     _cached_a01_scorecard,
     _cached_a02_macro_bundle,
     _cached_a03_contagion_bundle,
@@ -68,7 +71,10 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     try:
         _fetch_lakehouse_inventory()
         _fetch_assets_catalog()
-        _cached_a01_scorecard("Equity_Index", 0.0425)
+        _cached_a01_scorecard("Equity_Index", 0.0)
+        _cached_a01_race(None, "1Y", None, None)
+        _cached_a01_animation(None)
+        _cached_a01_23x5()
         threading.Thread(target=_background_prewarm, daemon=True, name="quant-prewarm").start()
     except Exception as exc:
         print(f"[Startup Warmup Warning] {exc}")
@@ -78,11 +84,11 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
 app = FastAPI(
     title="Global Top-5 Markets Quant & Turmoil Watchdog API",
     description=(
-        "Institutional Quantitative Risk, Cross-Market Contagion, 9-Model AI/ML Suite & Six Sigma SPC API "
+        "Quantitative Risk, Cross-Market Contagion, 9-Model AI/ML Suite & Six Sigma SPC API "
         "powered by a read-only DuckDB Lakehouse (US, UK/EU, Japan, China/HK & India — 2015–2026). "
-        "Educational Quantitative Analytics ONLY — Not personalized investment advice."
+        "Educational quantitative analytics only (100% public EOD data). Not investment advice."
     ),
-    version="2.0.0",
+    version="2.1.0",
     lifespan=lifespan,
 )
 

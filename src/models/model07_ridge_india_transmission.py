@@ -442,11 +442,11 @@ def run_india_transmission_engine(
     for col, lbl, grp, src_tk, m_type in INDIA_T1_FEATURES:
         if m_type == "ret":
             v = float(lp_ret[src_tk])
-            hol_tag = "" if lp_trd.get(src_tk, False) else " (Holiday)"
+            hol_tag = "" if lp_trd.get(src_tk, False) else " (Closed / Feed Lag)"
             disp = f"{v * 100.0:+.2f}%{hol_tag}"
         elif m_type == "chg":
             v = float(lp_chg[src_tk])
-            hol_tag = "" if lp_trd.get(src_tk, False) else " (Holiday)"
+            hol_tag = "" if lp_trd.get(src_tk, False) else " (Closed / Feed Lag)"
             disp = (f"{v * 100.0:+.0f} bps" if src_tk == "^TNX" else f"{v:+.2f} pts") + hol_tag
         else:
             v = btc_wknd_val
@@ -531,9 +531,9 @@ def run_india_transmission_engine(
 
     notes = {
         "finance_context": (
-            "Before Mumbai's NSE opens at 9:15 AM IST, desks estimate how overnight Wall Street, European, Dollar, "
-            "Crude, and Bitcoin closes transmit into India's Nifty 50. Comparing three distinct horizons—Opening Gap, "
-            "Close-to-Close, and Post-Open Intraday—measures how quickly India prices in prior-day global closes."
+            "Before Mumbai's NSE opens at 9:15 AM IST, desks estimate how prior-day Wall Street, European, Dollar, "
+            "Crude, and Bitcoin closes transmit into India's Nifty 50 across Opening Gap, Close-to-Close, and Post-Open Intraday. "
+            "Scope note: 100% free public EOD baseline (excludes paid pre-open GIFT Nifty futures and live intraday USD/INR feeds)."
         ),
         "ds_methodology": (
             f"Uses 19 strictly stationary, strict T-1 global closes from `gold_causal_east_features` (verified 6+ hour "

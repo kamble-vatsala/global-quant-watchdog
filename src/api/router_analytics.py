@@ -67,10 +67,15 @@ def _cached_a01_scorecard(layer: str, rf_rate: float) -> dict[str, Any]:
     return a01.get_global_scorecard(layer=layer, rf_rate=rf_rate)
 
 
-@ttl_cache(ttl_seconds=3600, maxsize=24)
-def _cached_a01_race(tickers_tuple: tuple[str, ...] | None, window: str) -> dict[str, Any]:
+@ttl_cache(ttl_seconds=3600, maxsize=48)
+def _cached_a01_race(
+    tickers_tuple: tuple[str, ...] | None,
+    window: str,
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> dict[str, Any]:
     tks = list(tickers_tuple) if tickers_tuple else None
-    return a01.get_normalized_race_series(tickers=tks, window=window)
+    return a01.get_normalized_race_series(tickers=tks, window=window, start_date=start_date, end_date=end_date)
 
 
 @ttl_cache(ttl_seconds=3600, maxsize=8)
@@ -87,7 +92,7 @@ def _cached_a01_23x5() -> dict[str, Any]:
 @router.get("/a01/scorecard")
 def api_a01_scorecard(
     layer: str = Query("Equity_Index", description="Equity_Index | Equity_ETF | Macro_Gauge | Sector_ETF | Hedge_ETF | Bellwether | All"),
-    rf_rate: float = Query(0.0425, ge=0.0, le=0.15),
+    rf_rate: float = Query(0.0, ge=0.0, le=0.15, description="Annualized risk-free hurdle (default 0.0 for multi-currency consistency)"),
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     return make_api_response(_cached_a01_scorecard(layer, rf_rate), t0)
@@ -96,10 +101,12 @@ def api_a01_scorecard(
 @router.get("/a01/race")
 def api_a01_race(
     tickers: str | None = Query(None, description="Comma-separated tickers, e.g. ^GSPC,^NDX,^FTSE,^N225,^NSEI"),
-    window: str = Query("ALL", description="1M | 3M | 6M | YTD | 1Y | 3Y | 5Y | ALL"),
+    window: str = Query("1Y", description="5D | 10D | 1M | 3M | 6M | YTD | 1Y | 3Y | 5Y | ALL"),
+    start_date: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$", description="Optional custom EOD start date (YYYY-MM-DD)"),
+    end_date: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$", description="Optional custom EOD end date (YYYY-MM-DD)"),
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
-    return make_api_response(_cached_a01_race(_parse_tickers_csv(tickers), window), t0)
+    return make_api_response(_cached_a01_race(_parse_tickers_csv(tickers), window, start_date, end_date), t0)
 
 
 @router.get("/a01/bubble-animation")

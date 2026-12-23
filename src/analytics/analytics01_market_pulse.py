@@ -27,21 +27,46 @@ import pandas as pd
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DB_PATH = PROJECT_ROOT / "data" / "global_quant_lakehouse.duckdb"
 
-# Transparent global risk-free rate benchmark (4.25% annualized USD T-bill proxy)
-RISK_FREE_RATE_ANNUAL = 0.0425
+# Cross-currency consistent excess-return floor (rf = 0.0% across local-currency indices; matches A06 & M08)
+RISK_FREE_RATE_ANNUAL = 0.0
 
-CORE_RACE_TICKERS = ["^GSPC", "^NDX", "^FTSE", "^GDAXI", "^N225", "^HSI", "^NSEI", "GC=F"]
+# All 8 Top-5 Global Equity Indices (Shanghai 000001.SS included; commodities kept in Macro Gauges)
+CORE_RACE_TICKERS = ["^GSPC", "^NDX", "^FTSE", "^GDAXI", "^N225", "^HSI", "000001.SS", "^NSEI"]
 
 MACRO_WINDOWS: dict[str, tuple[str | None, str | None, str]] = {
-    "ALL": (None, None, "Full Horizon (2015–Present)"),
+    "5D": ("REL_7", None, "Trailing 5 Trading Days (1W)"),
+    "10D": ("REL_14", None, "Trailing 10 Trading Days (2W)"),
+    "1M": ("REL_30", None, "Trailing 1 Month"),
+    "3M": ("REL_91", None, "Trailing 3 Months"),
+    "6M": ("REL_182", None, "Trailing 6 Months"),
+    "YTD": ("YTD", None, "Year-to-Date (YTD)"),
     "1Y": ("REL_365", None, "Trailing 1 Year"),
     "3Y": ("REL_1095", None, "Trailing 3 Years"),
     "5Y": ("REL_1826", None, "Trailing 5 Years"),
+    "ALL": (None, None, "Full Horizon (2015–Present)"),
     "COVID_2020": ("2020-01-01", "2020-12-31", "2020 COVID-19 Shock & Stimulus Rally"),
     "RATES_2022": ("2022-01-01", "2022-12-31", "2022 Global Inflation & Fed Rate-Hike Shock"),
     "YEN_2024": ("2024-06-01", "2024-10-31", "Aug 2024 Yen Carry-Trade Unwind"),
     "MACRO_2025_26": ("2025-01-01", None, "2025–2026 Macro, Rates & Tariff Regime"),
 }
+
+def _clean_zero(val: float | None) -> float | None:
+    """Prevents negative zero (-0.0) display artifacts in JSON/UI tables."""
+    if val is None:
+        return None
+    return 0.0 if val == 0 else val
+
+def _infer_return_basis(ticker: str, layer: str, ret_type: str) -> str:
+    """Explicitly distinguishes Total Return (dividends reinvested) vs Price Return cash indices."""
+    if ret_type != "Price_Return":
+        return "Level / Yield Gauge"
+    if ticker == "^GDAXI":
+        return "Total Return (Dividends Included)"
+    if layer == "Equity_Index":
+        return "Price Return (Excl. Dividends)"
+    if layer in ("Equity_ETF", "Sector_ETF", "Hedge_ETF", "Bellwether"):
+        return "Total Return (Adj. Close)"
+    return "Spot / Futures Price"
 
 
 def _get_conn() -> duckdb.DuckDBPyConnection:
@@ -141,38 +166,45 @@ def get_global_scorecard(
         ytd_close = _snap_prior_close(dates, closes, ytd_anchor, max_gap_days=14)
         ytd_pct = round(((latest_close / ytd_close) - 1.0) * 100.0, 2) if (is_price_asset and ytd_close) else None
 
-        # Multi-horizon returns (strictly Price_Return assets)
+        # Synchronize relative horizon anchors to the common weekday panel date so Asia matches Chart 1 to 0.00%
+        non24 = df.loc[~df["Is24x7"].astype(bool), "TradeDate"]
+        anchor_end = latest_date if bool(latest_row["Is24x7"]) else (non24.max() if not non24.empty else latest_date)
+
+        # Multi-horizon returns (strictly Price_Return assets; <=1Y exact absolute %, >=3Y annualized CAGR %)
         if is_price_asset:
-            r_1d = round(float(latest_row["DailyReturn"]) * 100.0, 2) if pd.notna(latest_row["DailyReturn"]) else None
-            r_1m = _calc_horizon_ret(dates, closes, latest_date, latest_close, 30, annualize=False)
-            r_3m = _calc_horizon_ret(dates, closes, latest_date, latest_close, 91, annualize=False)
-            r_6m = _calc_horizon_ret(dates, closes, latest_date, latest_close, 182, annualize=False)
-            r_1y = _calc_horizon_ret(dates, closes, latest_date, latest_close, 365, annualize=True)
-            r_3y = _calc_horizon_ret(dates, closes, latest_date, latest_close, 1095, annualize=True)
-            r_5y = _calc_horizon_ret(dates, closes, latest_date, latest_close, 1826, annualize=True)
-            r_10y = _calc_horizon_ret(dates, closes, latest_date, latest_close, 3652, annualize=True)
+            r_1d = _clean_zero(round(float(latest_row["DailyReturn"]) * 100.0, 2)) if pd.notna(latest_row["DailyReturn"]) else None
+            r_5d = _clean_zero(_calc_horizon_ret(dates, closes, anchor_end, latest_close, 7, annualize=False))
+            r_10d = _clean_zero(_calc_horizon_ret(dates, closes, anchor_end, latest_close, 14, annualize=False))
+            r_1m = _clean_zero(_calc_horizon_ret(dates, closes, anchor_end, latest_close, 30, annualize=False))
+            r_3m = _clean_zero(_calc_horizon_ret(dates, closes, anchor_end, latest_close, 91, annualize=False))
+            r_6m = _clean_zero(_calc_horizon_ret(dates, closes, anchor_end, latest_close, 182, annualize=False))
+            # Exact trailing 1Y return (matches Normalized Race 1Y chart to 0.00%)
+            r_1y = _clean_zero(_calc_horizon_ret(dates, closes, anchor_end, latest_close, 365, annualize=False))
+            r_3y = _clean_zero(_calc_horizon_ret(dates, closes, anchor_end, latest_close, 1095, annualize=True))
+            r_5y = _clean_zero(_calc_horizon_ret(dates, closes, anchor_end, latest_close, 1826, annualize=True))
+            r_10y = _clean_zero(_calc_horizon_ret(dates, closes, anchor_end, latest_close, 3652, annualize=True))
 
             total_years = max((latest_date - first_date).days / 365.25, 0.25)
-            cagr_full = round((((latest_close / first_close) ** (1.0 / total_years)) - 1.0) * 100.0, 2)
+            cagr_full = _clean_zero(round((((latest_close / first_close) ** (1.0 / total_years)) - 1.0) * 100.0, 2))
 
             ann_vol = float(np.std(rets, ddof=1) * np.sqrt(periods_per_yr))
-            ann_vol_pct = round(ann_vol * 100.0, 2)
+            ann_vol_pct = _clean_zero(round(ann_vol * 100.0, 2))
 
-            # Sharpe & Sortino (full-horizon geometric CAGR vs risk-free rate)
+            # Sharpe & All-N Downside-Deviation Sortino (consistent with A06 & M08, rf=0% multi-currency excess return)
             cagr_dec = (latest_close / first_close) ** (1.0 / total_years) - 1.0
-            sharpe = round((cagr_dec - rf_rate) / ann_vol, 2) if ann_vol > 1e-6 else None
+            sharpe = _clean_zero(round((cagr_dec - rf_rate) / ann_vol, 2)) if ann_vol > 1e-6 else None
 
-            downside = rets[rets < 0.0]
-            downside_dev = float(np.sqrt(np.mean(downside ** 2)) * np.sqrt(periods_per_yr)) if len(downside) > 5 else np.nan
-            sortino = round((cagr_dec - rf_rate) / downside_dev, 2) if (np.isfinite(downside_dev) and downside_dev > 1e-6) else None
+            downside_sq = np.minimum(rets, 0.0) ** 2
+            downside_dev = float(np.sqrt(np.mean(downside_sq)) * np.sqrt(periods_per_yr)) if len(rets) > 20 else np.nan
+            sortino = _clean_zero(round((cagr_dec - rf_rate) / downside_dev, 2)) if (np.isfinite(downside_dev) and downside_dev > 1e-6) else None
 
-            max_dd_pct = round(float(g["DrawdownPct"].min()) * 100.0, 2)
-            curr_dd_pct = round(float(latest_row["DrawdownPct"]) * 100.0, 2)
-            calmar = round(cagr_full / abs(max_dd_pct), 2) if max_dd_pct < -0.5 else None
+            max_dd_pct = _clean_zero(round(float(g["DrawdownPct"].min()) * 100.0, 2))
+            curr_dd_pct = _clean_zero(round(float(latest_row["DrawdownPct"]) * 100.0, 2))
+            calmar = _clean_zero(round(cagr_full / abs(max_dd_pct), 2)) if (max_dd_pct is not None and max_dd_pct < -0.5) else None
         else:
             # ^VIX and ^TNX are risk/rate levels, not buy-and-hold equity returns
-            r_1d = round(float(latest_row["DailyChange"]), 2) if pd.notna(latest_row["DailyChange"]) else None
-            r_1m = r_3m = r_6m = r_1y = r_3y = r_5y = r_10y = cagr_full = None
+            r_1d = _clean_zero(round(float(latest_row["DailyChange"]), 2)) if pd.notna(latest_row["DailyChange"]) else None
+            r_5d = r_10d = r_1m = r_3m = r_6m = r_1y = r_3y = r_5y = r_10y = cagr_full = None
             ann_vol_pct = sharpe = sortino = max_dd_pct = curr_dd_pct = calmar = None
 
         sma200 = float(latest_row["SMA200"]) if pd.notna(latest_row["SMA200"]) else None
@@ -190,9 +222,12 @@ def get_global_scorecard(
                 "Layer": str(latest_row["Layer"]),
                 "Region": str(latest_row["Region"]),
                 "ReturnType": ret_type,
+                "ReturnBasis": _infer_return_basis(ticker, str(latest_row["Layer"]), ret_type),
                 "LatestDate": latest_date.strftime("%Y-%m-%d"),
                 "LatestClose": round(latest_close, 2),
                 "Ret_1D_Pct": r_1d,
+                "Ret_5D_Pct": r_5d,
+                "Ret_10D_Pct": r_10d,
                 "Ret_1M_Pct": r_1m,
                 "Ret_3M_Pct": r_3m,
                 "Ret_6M_Pct": r_6m,
@@ -232,8 +267,9 @@ def get_global_scorecard(
             f"at {deepest_dd['MaxDD_Pct']}%. Currently, {above_200}/{len(priced)} assets trade above their 200-day SMA."
         )
         table_summary = (
-            f"Short-term horizons (1M–6M, YTD) show strict Absolute % returns, while 1Y–10Y show annualized CAGR %. "
-            f"Sharpe & Sortino ratios are benchmarked against a {rf_rate*100:.2f}% annualized risk-free hurdle."
+            "Short-term horizons (1D–1Y, YTD) show strict Absolute % returns (never annualized below 1Y), while 3Y–10Y & Full show annualized CAGR %. "
+            f"Sharpe & All-N Sortino use rf = {rf_rate*100:.2f}% for cross-currency consistency across USD/INR/JPY/GBP/EUR/CNY indices. "
+            "Return Basis note: DAX 40 (^GDAXI) natively reinvests dividends (Total Return), whereas other cash Equity Indices are Price Return; see Equity_ETF for dividend-adjusted comparisons."
         )
     else:
         key_insight = f"Loaded {len(sc_df)} assets in layer '{layer}'."
@@ -262,10 +298,13 @@ def get_global_scorecard(
 def get_normalized_race_series(
     tickers: list[str] | None = None,
     window: str = "ALL",
+    start_date: str | None = None,
+    end_date: str | None = None,
 ) -> dict[str, Any]:
     """
-    Rebases selected global markets/gauges to 100 at the start of the chosen macro window
-    and computes synchronized underwater drawdown curves on the Master Weekday Panel.
+    Rebases selected global markets/gauges to 100 at the causal start anchor of the chosen EOD window
+    (5D, 10D, 1M, 3M, 6M, YTD, 1Y, 3Y, 5Y, ALL, Crisis preset, or Custom start_date/end_date)
+    so trailing returns match get_global_scorecard() to 0.00%.
     """
     selected = tickers if tickers else CORE_RACE_TICKERS
     win_key = window if window in MACRO_WINDOWS else "ALL"
@@ -290,17 +329,37 @@ def get_normalized_race_series(
         return {"window_label": win_label, "race_df": pd.DataFrame(), "summary_df": pd.DataFrame(), "notes": {}}
 
     df["TradeDate"] = pd.to_datetime(df["TradeDate"])
-    max_dt = df["TradeDate"].max()
+    all_dates = pd.Series(df["TradeDate"].sort_values().unique())
+    min_dt = all_dates.iloc[0]
+    max_dt = all_dates.iloc[-1]
 
-    if start_spec and start_spec.startswith("REL_"):
+    def _causal_panel_anchor(target_ts: pd.Timestamp) -> pd.Timestamp:
+        elig = all_dates[all_dates <= target_ts]
+        return elig.iloc[-1] if not elig.empty else min_dt
+
+    if start_date or end_date:
+        raw_start = pd.Timestamp(start_date) if start_date else min_dt
+        raw_end = pd.Timestamp(end_date) if end_date else max_dt
+        if raw_start > raw_end:
+            raw_start, raw_end = raw_end, raw_start
+        start_dt = max(raw_start, min_dt)
+        end_dt = min(raw_end, max_dt)
+        win_label = f"Custom EOD Range ({start_dt.strftime('%Y-%m-%d')} to {end_dt.strftime('%Y-%m-%d')})"
+    elif start_spec == "YTD":
+        ytd_target = pd.Timestamp(year=max_dt.year - 1, month=12, day=31)
+        start_dt = _causal_panel_anchor(ytd_target)
+        end_dt = max_dt
+    elif start_spec and start_spec.startswith("REL_"):
         rel_days = int(start_spec.split("_")[1])
-        start_dt = max_dt - pd.Timedelta(days=rel_days)
+        start_dt = _causal_panel_anchor(max_dt - pd.Timedelta(days=rel_days))
+        end_dt = max_dt
     elif start_spec:
         start_dt = pd.Timestamp(start_spec)
+        end_dt = pd.Timestamp(end_spec) if end_spec else max_dt
     else:
-        start_dt = df["TradeDate"].min()
+        start_dt = min_dt
+        end_dt = pd.Timestamp(end_spec) if end_spec else max_dt
 
-    end_dt = pd.Timestamp(end_spec) if end_spec else max_dt
     df = df[(df["TradeDate"] >= start_dt) & (df["TradeDate"] <= end_dt)].copy()
 
     # Pivot & rebase each series cleanly to 100 on its first valid date in the window

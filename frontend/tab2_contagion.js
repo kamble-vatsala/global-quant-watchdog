@@ -109,7 +109,7 @@ async function renderTab2Contagion(container) {
       <div class="card">
         <div class="card-title-row">
           <div>
-            <div class="card-title">4. Directional Shock Transmission: Granger Causality &amp; Net Exporter/Absorber</div>
+            <div class="card-title">4. Directional Shock Transmission: Granger Causality (Gross Outbound vs. Net Exporter)</div>
             <span class="latency-tag">Module A04 · Strict T-1 Multi-Lag F-Tests + Clock-Aligned HC3 OLS</span>
           </div>
         </div>
@@ -185,7 +185,7 @@ async function renderTab2Contagion(container) {
       <div class="card">
         <div class="card-title-row">
           <div>
-            <div class="card-title">6. Six Systemic Global Bellwethers (NVDA, AAPL, JPM, XOM, TSM, RELIANCE.NS) &amp; Live News</div>
+            <div class="card-title">6. Six Systemic Global Bellwethers (EOD Prices) &amp; Live RSS News Headlines</div>
             <span class="latency-tag">Module A07 · Strict T-1 Western Lag for RELIANCE.NS · 30-Min TTL Cached VADER News</span>
           </div>
         </div>

@@ -1,8 +1,8 @@
-"""
+﻿"""
 Project 2B: Global Top-5 Markets Quant & Turmoil Watchdog
-DMAIC Phase 2 (Measure) — Step 2A: Bronze Data Ingestion (100% Free via yfinance)
+DMAIC Phase 2 (Measure) â€” Step 2A: Bronze Data Ingestion (100% Free via yfinance)
 
-Fetches 2015–Present daily OHLCV data for our locked 35-ticker Hybrid Universe:
+Fetches 2015â€“Present daily OHLCV data for our locked 35-ticker Hybrid Universe:
   - Layer 1: Top-5 Global Equity Indices (8) + Liquid ETF Proxies (7)
   - Layer 2: 6 Macro Stress Gauges (VIX, USD, US10Y, Gold, Brent Oil, Bitcoin 24/7) + 3 Hedge ETFs
   - Layer 3: 5 Global Stock Category / Sector & Factor ETFs
@@ -215,7 +215,7 @@ def run_bronze_ingestion() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     ingested_at_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
     print("=" * 92)
-    print(f"PROJECT 2B — STEP 2A: AUTOMATED BRONZE MARKET INGESTION ({START_DATE} -> Present)")
+    print(f"PROJECT 2B â€” STEP 2A: AUTOMATED BRONZE MARKET INGESTION ({START_DATE} -> Present)")
     print(f"Universe: {len(ASSET_UNIVERSE)} tickers | Started: {ingested_at_utc}")
     print("=" * 92)
 
@@ -257,6 +257,38 @@ def run_bronze_ingestion() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     dim_assets["IngestedAtUTC"] = ingested_at_utc
 
     ohlcv_df = pd.concat(frames, ignore_index=True)
+
+    # Institutional EOD Settlement Guard: strip unsettled mid-session US bars (< 21:30 UTC)
+    # and align trailing cutoff to latest settled NYSE SPY close (preserving Sat/Sun BTC closes)
+    import os as _os
+    from datetime import datetime as _dt, timezone as _tz
+
+    _utc_now = _dt.now(_tz.utc)
+    _td = pd.to_datetime(ohlcv_df["TradeDate"]).dt.normalize()
+    _as_of_env = _os.environ.get("WATCHDOG_AS_OF")
+    if _as_of_env:
+        _cutoff_ts = pd.Timestamp(_as_of_env).normalize()
+        _drop_n = int((_td > _cutoff_ts).sum())
+        ohlcv_df = ohlcv_df.loc[_td <= _cutoff_ts].copy()
+        _td = pd.to_datetime(ohlcv_df["TradeDate"]).dt.normalize()
+        print(f"  [EOD GUARD] Applied explicit --as-of {_as_of_env} cutoff (trimmed {_drop_n} rows).")
+    elif (_utc_now.hour, _utc_now.minute) < (21, 30):
+        _today_utc = pd.Timestamp(_utc_now.date())
+        _drop_live = int((_td >= _today_utc).sum())
+        if _drop_live > 0:
+            ohlcv_df = ohlcv_df.loc[_td < _today_utc].copy()
+            _td = pd.to_datetime(ohlcv_df["TradeDate"]).dt.normalize()
+            print(f"  [EOD GUARD] US market open ({_utc_now.strftime('%H:%M')} UTC < 21:30 UTC): stripped {_drop_live} unsettled {_today_utc.strftime('%Y-%m-%d')} bars.")
+    _spy_dts = _td[ohlcv_df["Ticker"] == "SPY"]
+    if not _spy_dts.empty:
+        _spy_max = _spy_dts.max()
+        _is_post_fri_wknd = (_spy_max.day_of_week == 4) & (_td > _spy_max) & ((_td - _spy_max).dt.days <= 2) & (_td.dt.day_of_week >= 5)
+        _keep_mask = (_td <= _spy_max) | _is_post_fri_wknd
+        _trim_post = int((~_keep_mask).sum())
+        if _trim_post > 0:
+            ohlcv_df = ohlcv_df.loc[_keep_mask].copy()
+            print(f"  [EOD GUARD] Aligned Bronze cutoff to latest settled NYSE SPY close ({_spy_max.strftime('%Y-%m-%d')}; trimmed {_trim_post} post-NYSE rows).")
+
     ohlcv_df["IngestedAtUTC"] = ingested_at_utc
 
     # Atomic Parquet persistence (.tmp -> rename)
@@ -280,7 +312,7 @@ def run_bronze_ingestion() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     file_mb = (ohlcv_out.stat().st_size + dim_out.stat().st_size) / (1024 * 1024)
 
     print("\n" + "=" * 92)
-    print("BRONZE INGESTION COMPLETE — SIX SIGMA MEASURE SUMMARY")
+    print("BRONZE INGESTION COMPLETE â€” SIX SIGMA MEASURE SUMMARY")
     print("=" * 92)
     print(f"  Tickers Succeeded : {ok_count}/{len(ASSET_UNIVERSE)} ({success_ratio:.1%})")
     print(f"  Total Clean Rows  : {len(ohlcv_df):,} daily OHLCV bars")
@@ -301,4 +333,12 @@ def run_bronze_ingestion() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
 
 
 if __name__ == "__main__":
+    import argparse as _argparse
+    import os as _os
+
+    _parser = _argparse.ArgumentParser(description="Fetch Bronze EOD market OHLCV data.")
+    _parser.add_argument("--as-of", default=None, help="Optional YYYY-MM-DD EOD cutoff date")
+    _args = _parser.parse_args()
+    if _args.as_of:
+        _os.environ["WATCHDOG_AS_OF"] = _args.as_of
     run_bronze_ingestion()

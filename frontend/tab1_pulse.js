@@ -1,11 +1,37 @@
 /* ==========================================================================
    Project 2B: Global Top-5 Markets Quant & Turmoil Watchdog
    Tab 1: Global Market Pulse & Macro Stress (`frontend/tab1_pulse.js`)
-   Schema-resilient auto-binding for all A01 & A02 endpoints (long or wide formats)
+   v2.1: Granular EOD Windows (5D-ALL + Custom Dates), ReturnBasis, Honest CTQ Latency
    ========================================================================== */
 
 let _t1Window = "1Y";
 let _t1Layer = "Equity_Index";
+let _t1StartDate = "";
+let _t1EndDate = "";
+
+const _T1_WINDOWS = ["5D", "10D", "1M", "3M", "6M", "YTD", "1Y", "3Y", "5Y", "ALL"];
+
+const _T1_SCORECARD_COLS = [
+  "Ticker",
+  "AssetName",
+  "Region",
+  "ReturnBasis",
+  "LatestClose",
+  "Ret_1D_Pct",
+  "Ret_5D_Pct",
+  "Ret_10D_Pct",
+  "Ret_1M_Pct",
+  "Ret_YTD_Pct",
+  "CAGR_1Y_Pct",
+  "CAGR_5Y_Pct",
+  "CAGR_Full_Pct",
+  "AnnVol_Pct",
+  "Sharpe",
+  "Sortino",
+  "MaxDD_Pct",
+  "CurrentDD_Pct",
+  "TrendState",
+];
 
 function _t1PickArray(obj, preferredKeys = [], predicate = null) {
   if (!obj || typeof obj !== "object") return [];
@@ -31,13 +57,33 @@ function _t1PickCol(sampleRow, patterns, exclude = []) {
   return null;
 }
 
+function _t1ScorecardSubtitle(layer) {
+  if (layer === "Equity_Index") {
+    return "Native Exchange Trading Days · Cash Indices = Price Return (DAX = Total Return) · Switch to Equity_ETF for dividend-adjusted comparisons · rf = 0.0%";
+  }
+  if (layer === "Macro_Gauge") {
+    return "Native Trading Days · Levels/Yields (^VIX, ^TNX) shown as point/bp changes rather than equity returns";
+  }
+  return "Native Exchange Trading Days · Dividend/Split-Adjusted Total Return (Adj. Close) · rf = 0.0% · All-N Sortino";
+}
+
+function _t1BuildRaceUrl() {
+  if (_t1StartDate || _t1EndDate) {
+    const qs = new URLSearchParams();
+    if (_t1StartDate) qs.set("start_date", _t1StartDate);
+    if (_t1EndDate) qs.set("end_date", _t1EndDate);
+    return `/api/analytics/a01/race?${qs.toString()}`;
+  }
+  return `/api/analytics/a01/race?window=${encodeURIComponent(_t1Window)}`;
+}
+
 async function renderTab1Pulse(container) {
-  container.innerHTML = renderLoader("Loading Tab 1: Global Top-5 Market Pulse & 6 Macro Stress Gauges...");
+  container.innerHTML = renderLoader("Loading Tab 1: Global Markets, Custom EOD Race & 6 Macro Stress Gauges...");
 
   try {
     const [scRes, raceRes, animRes, us23Res, macroRes] = await Promise.all([
       apiGet(`/api/analytics/a01/scorecard?layer=${encodeURIComponent(_t1Layer)}`),
-      apiGet(`/api/analytics/a01/race?window=${encodeURIComponent(_t1Window)}`),
+      apiGet(_t1BuildRaceUrl()),
       apiGet("/api/analytics/a01/bubble-animation"),
       apiGet("/api/analytics/a01/us-23x5"),
       apiGet("/api/analytics/a02/macro-bundle?lookback_days=365&shock_threshold=0.05"),
@@ -49,9 +95,9 @@ async function renderTab1Pulse(container) {
     const us23Rows = _t1PickArray(us23Res, ["summary_df", "microstructure_df", "comparison_df", "regime_df", "stats_df"]);
 
     const sd = macroRes.stress_dashboard || {};
-    const gauges = _t1PickArray(sd, ["gauges_df", "snapshot_df", "scorecard_df", "summary_df", "current_df"], (a) => a.length <= 20);
-    const macroTl = _t1PickArray(sd, ["timeline_df", "zscore_df", "series_df", "history_df", "panel_df"], (a) => a.length > 20);
-    const shRows = _t1PickArray(macroRes.safe_havens, ["scorecard_df", "havens_df", "audit_df", "summary_df", "effectiveness_df"]);
+    const gauges = _t1PickArray(sd, ["radar_df", "gauges_df", "snapshot_df", "scorecard_df", "summary_df"], (a) => a.length <= 20);
+    const macroTl = _t1PickArray(sd, ["series_df", "timeline_df", "zscore_df", "history_df", "panel_df"], (a) => a.length > 20);
+    const shRows = _t1PickArray(macroRes.safe_havens, ["haven_df", "scorecard_df", "havens_df", "audit_df", "summary_df"]);
     const btcRows = _t1PickArray(macroRes.btc_weekend, ["summary_df", "transmission_df", "impact_df", "monday_df", "scorecard_df"]);
 
     const topLeader = scRows[0] || {};
@@ -64,9 +110,22 @@ async function renderTab1Pulse(container) {
         const s = String(g[statusCol] || "").toLowerCase();
         return !(s.includes("calm") || s.includes("normal") || s.includes("green"));
       }
-      if (zColGauge && typeof g[zColGauge] === "number") return Math.abs(g[zColGauge]) >= 1.0;
+      if (zColGauge && typeof g[zColGauge] === "number") return Math.abs(g[zColGauge]) >= 1.25;
       return false;
     }).length;
+
+    // Honest max latency across all 5 Tab 1 endpoints (no vanity 0.07 ms cherry-picking)
+    const latList = [scRes, raceRes, animRes, us23Res, macroRes]
+      .map((r) => (r && r._meta && typeof r._meta.latency_ms === "number" ? r._meta.latency_ms : 0));
+    const maxTab1Lat = Math.max(...latList).toFixed(2);
+    const raceLat = raceRes._meta ? raceRes._meta.latency_ms : 0;
+    const ctqTip = renderTermTip(
+      "CTQ Target: < 250 ms",
+      "Critical to Quality (Six Sigma): maximum acceptable warm API response time across all 5 Tab 1 endpoints."
+    );
+
+    const asOfMax = (WATCHDOG_STATE.healthCache && WATCHDOG_STATE.healthCache.latest_market_date) || "2026-12-31";
+    const isCustomActive = Boolean(_t1StartDate || _t1EndDate);
 
     container.innerHTML = `
       <!-- KPI Summary Strip -->
@@ -74,7 +133,7 @@ async function renderTab1Pulse(container) {
         <div class="kpi-box">
           <div class="kpi-label">Active Layer Leader (${escapeHtml(_t1Layer)})</div>
           <div class="kpi-val">${escapeHtml(topLeader.Ticker || "—")}</div>
-          <div class="kpi-sub">Full CAGR: ${topLeader.CAGR_Full_Pct ?? "—"}% · Sharpe: ${topLeader.Sharpe ?? "—"}</div>
+          <div class="kpi-sub">Full CAGR: ${topLeader.CAGR_Full_Pct ?? "—"}% · Sharpe (rf=0%): ${topLeader.Sharpe ?? "—"}</div>
         </div>
         <div class="kpi-box">
           <div class="kpi-label">200-Day SMA Uptrend Breadth</div>
@@ -82,14 +141,14 @@ async function renderTab1Pulse(container) {
           <div class="kpi-sub">Assets trading above 200-day moving average</div>
         </div>
         <div class="kpi-box">
-          <div class="kpi-label">Macro Stress Gauges Elevated</div>
+          <div class="kpi-label">Macro Stress Gauges Dislocated</div>
           <div class="kpi-val">${stressedGauges} / ${gauges.length}</div>
           <div class="kpi-sub">VIX, DXY, US10Y, Gold, Brent Oil &amp; Bitcoin</div>
         </div>
         <div class="kpi-box">
-          <div class="kpi-label">FastAPI Warm Latency</div>
-          <div class="kpi-val mono">${scRes._meta ? scRes._meta.latency_ms : "—"} ms</div>
-          <div class="kpi-sub">Six Sigma CTQ Target: &lt; 250 ms</div>
+          <div class="kpi-label">Slowest Tab 1 API Call</div>
+          <div class="kpi-val mono">${maxTab1Lat} ms</div>
+          <div class="kpi-sub">${ctqTip} · Max across 5 endpoints</div>
         </div>
       </div>
 
@@ -97,18 +156,29 @@ async function renderTab1Pulse(container) {
       <div class="card">
         <div class="card-title-row">
           <div>
-            <div class="card-title">1. Global Top-5 Markets Normalized Performance Race (Base = 100)</div>
-            <span class="latency-tag">Endpoint: /api/analytics/a01/race (${raceRes._meta ? raceRes._meta.latency_ms : 0} ms)</span>
+            <div class="card-title">1. Global Top-5 Markets Performance Race (Base = 100)</div>
+            <span id="t1-race-meta" class="latency-tag">All 8 Equity Indices (incl. Shanghai 000001.SS) · Daily EOD Bars · /a01/race (${raceLat} ms)</span>
           </div>
           <div class="control-row" id="t1-win-controls">
-            ${["1M", "3M", "6M", "YTD", "1Y", "3Y", "5Y", "ALL"]
-              .map(
-                (w) =>
-                  `<button class="sub-pill ${w === _t1Window ? "active" : ""}" onclick="updateT1RaceWindow('${w}')">${w}</button>`
-              )
-              .join("")}
+            ${_T1_WINDOWS.map(
+              (w) =>
+                `<button class="sub-pill ${!isCustomActive && w === _t1Window ? "active" : ""}" onclick="updateT1RaceWindow('${w}')">${w}</button>`
+            ).join("")}
           </div>
         </div>
+
+        <!-- Custom EOD Date Range Picker -->
+        <div class="date-range-bar">
+          <span><strong>Custom EOD Date Range:</strong></span>
+          <label for="t1-start-date">From</label>
+          <input id="t1-start-date" class="date-input" type="date" min="2015-01-01" max="${escapeHtml(asOfMax)}" value="${escapeHtml(_t1StartDate)}" />
+          <label for="t1-end-date">To</label>
+          <input id="t1-end-date" class="date-input" type="date" min="2015-01-01" max="${escapeHtml(asOfMax)}" value="${escapeHtml(_t1EndDate)}" />
+          <button type="button" class="sub-pill ${isCustomActive ? "active" : ""}" onclick="applyT1CustomRange()">Apply Dates</button>
+          ${isCustomActive ? `<button type="button" class="sub-pill" onclick="resetT1CustomRange()">Reset</button>` : ""}
+          <span style="margin-left:auto;font-size:0.75rem;color:#64748b">Daily EOD closing bars only (short windows &lt; 1Y are never annualized)</span>
+        </div>
+
         ${renderRecruiterNotes(scRes.notes)}
         <div id="t1-race-chart" class="plot-box"></div>
         <div id="t1-race-summary">${renderGraphSummary(raceRes.notes && raceRes.notes.graph_summary)}</div>
@@ -118,8 +188,8 @@ async function renderTab1Pulse(container) {
       <div class="card">
         <div class="card-title-row">
           <div>
-            <div class="card-title">2. Global Multi-Horizon Return, Risk &amp; Drawdown Scorecard (2015–2026)</div>
-            <span class="latency-tag">Native Exchange Trading Days · Dividend/Split-Adjusted Total Return</span>
+            <div class="card-title">2. Global Multi-Horizon Return, Risk &amp; Drawdown Scorecard (2015–Present)</div>
+            <span id="t1-scorecard-sub" class="latency-tag">${escapeHtml(_t1ScorecardSubtitle(_t1Layer))}</span>
           </div>
           <div class="control-row" id="t1-layer-controls">
             ${["Equity_Index", "Equity_ETF", "Macro_Gauge", "Sector_ETF", "Hedge_ETF", "Bellwether", "All"]
@@ -131,23 +201,7 @@ async function renderTab1Pulse(container) {
           </div>
         </div>
         <div id="t1-scorecard-table">
-          ${renderDataTable(scRows, [
-            "Ticker",
-            "AssetName",
-            "Region",
-            "LatestClose",
-            "Ret_1D_Pct",
-            "Ret_1M_Pct",
-            "Ret_YTD_Pct",
-            "CAGR_1Y_Pct",
-            "CAGR_5Y_Pct",
-            "CAGR_Full_Pct",
-            "AnnVol_Pct",
-            "Sharpe",
-            "MaxDD_Pct",
-            "CurrentDD_Pct",
-            "TrendState",
-          ])}
+          ${renderDataTable(scRows, _T1_SCORECARD_COLS)}
         </div>
         <div id="t1-scorecard-summary">${renderTableSummary(scRes.notes && scRes.notes.table_summary)}</div>
       </div>
@@ -156,7 +210,7 @@ async function renderTab1Pulse(container) {
       <div class="grid-2">
         <div class="card">
           <div class="card-title-row">
-            <div class="card-title">3. Animated Annual Risk vs. Return Evolution (2015–2026)</div>
+            <div class="card-title">3. Animated Annual Risk vs. Return Evolution (2015–Present)</div>
             <span class="badge badge-neutral">Press Play &#9654;</span>
           </div>
           <div id="t1-bubble-chart" class="plot-box"></div>
@@ -166,7 +220,7 @@ async function renderTab1Pulse(container) {
         <div class="card">
           <div class="card-title-row">
             <div class="card-title">4. US 23&times;5 Extended-Hours Microstructure (Overnight vs. RTH)</div>
-            <span class="badge badge-amber">Post-Dec 6, 2026 Pilot</span>
+            <span class="badge badge-amber" title="Early observational sample (~11 post-Dec 6 sessions); insufficient statistical power for inference">Low-N Pilot (Not Stat. Sig.)</span>
           </div>
           ${renderDataTable(us23Rows)}
           ${renderTableSummary(us23Res.notes && us23Res.notes.table_summary)}
@@ -177,8 +231,8 @@ async function renderTab1Pulse(container) {
       <div class="card">
         <div class="card-title-row">
           <div>
-            <div class="card-title">5. Six Global Macro Stress Gauges (Normalized 252D Z-Score Radar)</div>
-            <span class="latency-tag">VIX · DXY · US10Y · Gold · Brent Oil · Bitcoin</span>
+            <div class="card-title">5. Six Global Macro Stress Gauges (Directional 252-Day Z-Score Radar)</div>
+            <span class="latency-tag">VIX · DXY · US10Y · Gold · Brent Oil · Bitcoin — Directional +Spike vs. -Selloff</span>
           </div>
         </div>
         ${renderRecruiterNotes(sd.notes)}
@@ -193,7 +247,7 @@ async function renderTab1Pulse(container) {
       <div class="grid-2">
         <div class="card">
           <div class="card-title-row">
-            <div class="card-title">6. Safe-Haven &amp; Bitcoin Crash Shield Audit (Worst 5% S&amp;P Days)</div>
+            <div class="card-title">6. Safe-Haven &amp; Crash Beta Audit (Worst 5% S&amp;P 500 Days)</div>
           </div>
           ${renderDataTable(shRows)}
           ${renderTableSummary(macroRes.safe_havens && macroRes.safe_havens.notes && macroRes.safe_havens.notes.table_summary)}
@@ -219,7 +273,10 @@ async function renderTab1Pulse(container) {
 
 function drawT1RaceChart(rows) {
   const el = document.getElementById("t1-race-chart");
-  if (!el || !rows || !rows.length) return;
+  if (!el || !rows || !rows.length) {
+    if (el) el.innerHTML = '<div class="loader-box">No EOD trading bars available in this date window.</div>';
+    return;
+  }
 
   const r0 = rows[0];
   const dateCol = _t1PickCol(r0, [/^tradedate$/i, /date/i]) || Object.keys(r0)[0];
@@ -227,7 +284,6 @@ function drawT1RaceChart(rows) {
   let traces = [];
 
   if (tkCol) {
-    // Long format: (TradeDate, Ticker, AssetName?, Indexed_100 / Normalized_100 / Base100)
     const valCol =
       _t1PickCol(r0, [/indexed|base.?100|norm|rebased|wealth|value/i], [dateCol, tkCol]) ||
       Object.keys(r0).find((k) => k !== dateCol && k !== tkCol && typeof r0[k] === "number");
@@ -245,10 +301,9 @@ function drawT1RaceChart(rows) {
       name: byTk[tk].name,
       x: byTk[tk].x,
       y: byTk[tk].y,
-      line: { width: tk === "^NSEI" || tk === "^GSPC" ? 2.6 : 1.7, color: PALETTE[idx % PALETTE.length] },
+      line: { width: tk === "^NSEI" || tk === "^GSPC" ? 2.6 : 1.75, color: PALETTE[idx % PALETTE.length] },
     }));
   } else {
-    // Wide format: (TradeDate, ^GSPC, ^NDX, ^NSEI, ...)
     const seriesCols = Object.keys(r0).filter((k) => k !== dateCol && typeof r0[k] === "number");
     traces = seriesCols.map((col, idx) => ({
       type: "scatter",
@@ -256,7 +311,7 @@ function drawT1RaceChart(rows) {
       name: col,
       x: rows.map((r) => r[dateCol]),
       y: rows.map((r) => r[col]),
-      line: { width: col.includes("NSEI") || col.includes("GSPC") ? 2.6 : 1.7, color: PALETTE[idx % PALETTE.length] },
+      line: { width: col.includes("NSEI") || col.includes("GSPC") ? 2.6 : 1.75, color: PALETTE[idx % PALETTE.length] },
     }));
   }
 
@@ -279,7 +334,7 @@ function drawT1BubbleAnimation(frameRows) {
   const yrCol = _t1PickCol(r0, [/^year$/i, /yr/i]) || "Year";
   const xCol = _t1PickCol(r0, [/vol/i, /risk/i, /std/i]);
   const yCol = _t1PickCol(r0, [/ret/i, /cagr/i, /gain/i]);
-  const tkCol = _t1PickCol(r0, [/^ticker$/i, /symbol/i]) || "Ticker";
+  const tkCol = _t1PickCol(r0, [/^ticker$/i, /^symbol$/i]) || "Ticker";
   const nameCol = _t1PickCol(r0, [/assetname|name/i]) || tkCol;
   const ddCol = _t1PickCol(r0, [/dd|drawdown/i]);
   const shCol = _t1PickCol(r0, [/sharpe/i]);
@@ -291,9 +346,14 @@ function drawT1BubbleAnimation(frameRows) {
   const yMin = Math.max(-85, Math.min(-25, Math.floor(Math.min(...yAll) * 1.15)));
   const yMax = Math.min(180, Math.max(40, Math.ceil(Math.max(...yAll) * 1.15)));
 
+  // Stagger label anchors so clustered equity bubbles remain readable instead of overlapping
+  const posCycle = ["top center", "bottom center", "middle right", "middle left", "top right", "bottom left"];
+
   const years = [...new Set(frameRows.map((r) => r[yrCol]))].sort((a, b) => a - b);
   const frames = years.map((yr) => {
-    const sub = frameRows.filter((r) => r[yrCol] === yr);
+    const sub = frameRows
+      .filter((r) => r[yrCol] === yr)
+      .sort((a, b) => Number(a[yCol]) - Number(b[yCol]));
     return {
       name: String(yr),
       data: [
@@ -301,20 +361,21 @@ function drawT1BubbleAnimation(frameRows) {
           x: sub.map((r) => r[xCol]),
           y: sub.map((r) => r[yCol]),
           text: sub.map((r) => r[tkCol]),
+          textposition: sub.map((_, i) => posCycle[i % posCycle.length]),
           hovertext: sub.map(
             (r) =>
-              `<b>${r[nameCol]} (${r[tkCol]})</b><br>Year: ${yr}<br>Return: ${r[yCol]}%<br>Volatility: ${r[xCol]}%` +
-              (shCol ? `<br>Sharpe: ${r[shCol]}` : "") +
-              (ddCol ? `<br>MaxDD: ${r[ddCol]}%` : "")
+              `<b>${r[nameCol]} (${r[tkCol]})</b><br>Year: ${yr}<br>Return: ${Number(r[yCol]).toFixed(2)}%<br>Volatility: ${Number(r[xCol]).toFixed(2)}%` +
+              (shCol && r[shCol] != null ? `<br>Sharpe: ${Number(r[shCol]).toFixed(2)}` : "") +
+              (ddCol && r[ddCol] != null ? `<br>MaxDD: ${Number(r[ddCol]).toFixed(2)}%` : "")
           ),
           hoverinfo: "text",
           marker: {
             size: sub.map((r) => {
               const ddAbs = ddCol && Number.isFinite(Number(r[ddCol])) ? Math.abs(Number(r[ddCol])) : 18;
-              return Math.max(13, Math.min(34, 10 + ddAbs * 0.45));
+              return Math.max(12, Math.min(30, 9 + ddAbs * 0.4));
             }),
             color: sub.map((_, i) => PALETTE[i % PALETTE.length]),
-            opacity: 0.88,
+            opacity: 0.86,
             line: { color: "#f8fafc", width: 1 },
           },
         },
@@ -324,7 +385,7 @@ function drawT1BubbleAnimation(frameRows) {
 
   const latestFrame = frames[frames.length - 1] || frames[0];
   const initTrace = Object.assign(
-    { type: "scatter", mode: "markers+text", textposition: "top center", textfont: { size: 10, color: "#e2e8f0" } },
+    { type: "scatter", mode: "markers+text", cliponaxis: false, textfont: { size: 9.5, color: "#e2e8f0" } },
     latestFrame.data[0]
   );
 
@@ -343,7 +404,7 @@ function drawT1BubbleAnimation(frameRows) {
           y: 1.15,
           buttons: [
             {
-              label: "▶ Play 2015–2026",
+              label: "▶ Play 2015–Present",
               method: "animate",
               args: [null, { fromcurrent: false, frame: { duration: 750, redraw: true }, transition: { duration: 350 } }],
             },
@@ -434,41 +495,66 @@ function drawT1MacroZChart(rows) {
   );
 }
 
+async function _refreshT1Race() {
+  try {
+    const raceRes = await apiGet(_t1BuildRaceUrl());
+    const raceRows = _t1PickArray(raceRes, ["race_df", "series_df", "curves_df", "timeline_df", "normalized_df"]);
+    drawT1RaceChart(raceRows);
+    const metaEl = document.getElementById("t1-race-meta");
+    if (metaEl) {
+      const lat = raceRes._meta ? raceRes._meta.latency_ms : 0;
+      metaEl.textContent = `All 8 Equity Indices (incl. Shanghai 000001.SS) · ${raceRes.window_label || _t1Window} · /a01/race (${lat} ms)`;
+    }
+    const sumEl = document.getElementById("t1-race-summary");
+    if (sumEl) sumEl.innerHTML = renderGraphSummary(raceRes.notes && raceRes.notes.graph_summary);
+  } catch (err) {
+    const sumEl = document.getElementById("t1-race-summary");
+    if (sumEl) sumEl.innerHTML = renderError(err);
+  }
+}
+
 async function updateT1RaceWindow(win) {
   _t1Window = win;
+  _t1StartDate = "";
+  _t1EndDate = "";
+  const sEl = document.getElementById("t1-start-date");
+  const eEl = document.getElementById("t1-end-date");
+  if (sEl) sEl.value = "";
+  if (eEl) eEl.value = "";
   document.querySelectorAll("#t1-win-controls .sub-pill").forEach((b) => b.classList.toggle("active", b.textContent === win));
-  const raceRes = await apiGet(`/api/analytics/a01/race?window=${encodeURIComponent(win)}`);
-  const raceRows = _t1PickArray(raceRes, ["race_df", "series_df", "curves_df", "timeline_df", "normalized_df"]);
-  drawT1RaceChart(raceRows);
-  const sumEl = document.getElementById("t1-race-summary");
-  if (sumEl) sumEl.innerHTML = renderGraphSummary(raceRes.notes && raceRes.notes.graph_summary);
+  await _refreshT1Race();
+}
+
+async function applyT1CustomRange() {
+  const sEl = document.getElementById("t1-start-date");
+  const eEl = document.getElementById("t1-end-date");
+  _t1StartDate = sEl ? sEl.value : "";
+  _t1EndDate = eEl ? eEl.value : "";
+  if (!_t1StartDate && !_t1EndDate) {
+    await updateT1RaceWindow(_t1Window);
+    return;
+  }
+  document.querySelectorAll("#t1-win-controls .sub-pill").forEach((b) => b.classList.remove("active"));
+  await _refreshT1Race();
+}
+
+async function resetT1CustomRange() {
+  await updateT1RaceWindow("1Y");
 }
 
 async function updateT1Layer(layer) {
   _t1Layer = layer;
   document.querySelectorAll("#t1-layer-controls .sub-pill").forEach((b) => b.classList.toggle("active", b.textContent === layer));
-  const scRes = await apiGet(`/api/analytics/a01/scorecard?layer=${encodeURIComponent(layer)}`);
-  const scRows = _t1PickArray(scRes, ["scorecard_df"]);
   const tblEl = document.getElementById("t1-scorecard-table");
   const sumEl = document.getElementById("t1-scorecard-summary");
-  if (tblEl) {
-    tblEl.innerHTML = renderDataTable(scRows, [
-      "Ticker",
-      "AssetName",
-      "Region",
-      "LatestClose",
-      "Ret_1D_Pct",
-      "Ret_1M_Pct",
-      "Ret_YTD_Pct",
-      "CAGR_1Y_Pct",
-      "CAGR_5Y_Pct",
-      "CAGR_Full_Pct",
-      "AnnVol_Pct",
-      "Sharpe",
-      "MaxDD_Pct",
-      "CurrentDD_Pct",
-      "TrendState",
-    ]);
+  const subEl = document.getElementById("t1-scorecard-sub");
+  try {
+    const scRes = await apiGet(`/api/analytics/a01/scorecard?layer=${encodeURIComponent(layer)}`);
+    const scRows = _t1PickArray(scRes, ["scorecard_df"]);
+    if (subEl) subEl.textContent = _t1ScorecardSubtitle(layer);
+    if (tblEl) tblEl.innerHTML = renderDataTable(scRows, _T1_SCORECARD_COLS);
+    if (sumEl) sumEl.innerHTML = renderTableSummary(scRes.notes && scRes.notes.table_summary);
+  } catch (err) {
+    if (tblEl) tblEl.innerHTML = renderError(err);
   }
-  if (sumEl) sumEl.innerHTML = renderTableSummary(scRes.notes && scRes.notes.table_summary);
 }

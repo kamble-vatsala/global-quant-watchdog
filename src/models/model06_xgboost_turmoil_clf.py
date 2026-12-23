@@ -607,9 +607,9 @@ def run_xgboost_turmoil_classifier(
 
     notes = {
         "finance_context": (
-            f"Forecasting forward {horizon_days}-day Global Turmoil (5-ETF composite AnnVol >= 18% or Drawdown breach) "
-            f"requires rate velocities rather than non-stationary yield levels so models remain stable across shifting "
-            f"macro regimes (0.6% US10Y in 2020 vs ~5% in 2026)."
+            f"Explainable Cross-Asset Risk Attribution Overlay ({horizon_days}-day horizon): Options-implied VIX already prices "
+            f"most near-term equity stress, so this model benchmarks whether cross-asset rate velocities and dispersion add "
+            f"incremental lift and transparent TreeSHAP attribution (end-of-day data cannot foresee unpriced overnight exogenous shocks)."
         ),
         "ds_methodology": (
             f"Timestamp-Purged Expanding Walk-Forward Validation ({fold_num} folds, {len(y_oos):,} daily rows / "
@@ -629,9 +629,9 @@ def run_xgboost_turmoil_classifier(
             f"{up_txt} | Cooling Pullers DOWN: {dn_txt}."
         ),
         "graph_summary": (
-            f"Purged {horizon_days}D Turmoil Probabilities ({live_snapshot['oos_period']}, ~{eff_oos_samples:.0f} "
-            f"effective non-overlapping periods) are empirically {cal_phrase}; #1 descriptive TreeSHAP driver is "
-            f"{live_snapshot['top_global_shap_feature']}."
+            f"Purged {horizon_days}D Risk Attribution ({live_snapshot['oos_period']}, ~{eff_oos_samples:.0f} "
+            f"effective non-overlapping windows) is empirically {cal_phrase}; #1 TreeSHAP driver is "
+            f"{live_snapshot['top_global_shap_feature']}. Note: End-of-day risk models measure priced regime stress and cannot foresee sudden unpriced overnight shocks."
         ),
         "table_summary": (
             f"4-Model Timestamp-Purged Benchmark ({len(y_oos):,} daily rows, {horizon_days}D embargo, ~{eff_oos_samples:.0f} "

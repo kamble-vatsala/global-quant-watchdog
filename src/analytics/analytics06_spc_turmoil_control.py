@@ -168,9 +168,9 @@ def compute_global_spc_scorecard(layer: str = "Equity_Index") -> dict[str, Any]:
             "markets stay most consistently inside a ±2.0% daily stability corridor."
         ),
         "ds_methodology": (
-            "Uses Shewhart Individuals & Moving Range (I-MR: σ_hat = mean(|r_t - r_{t-1}|) / 1.128) strictly on native "
-            "exchange trading days (zero holiday zero-padding). Disclosure: Control limits are descriptive full-sample "
-            "diagnostics on fat-tailed financial returns, and Cpk ≈ Cp because daily equity means are close to zero."
+            "Uses Shewhart Individuals & Moving Range (I-MR: σ_hat = mean(|r_t - r_{t-1}|) / 1.128) on native exchange trading days. "
+            "Disclosure: Control limits are in-sample descriptive historical baselines (not forward causal trading signals). "
+            "Because equity returns have fat tails, ±3σ limits trigger more often than under Gaussian manufacturing assumptions, and Cpk ≈ Cp since daily means are near zero."
         ),
         "key_insight": (
             f"Across {len(sc_df)} assets in '{layer}': Median Cpk = {med_cpk} and Median Downside-Shock DPMO = {med_dpmo:,.1f}. "

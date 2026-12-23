@@ -515,9 +515,50 @@ def gate_9_poka_yoke_negative_injection_and_parity() -> str:
             f"vs Expected ({expected_sharpe}, {expected_sortino})"
         )
 
+    # 5. v2.1 Poka-Yoke: Exact 0.00% 1Y Parity across all 8 Equity Indices + DAX ReturnBasis + rf=0.0%
+    from src.analytics import analytics01_market_pulse as a01, analytics02_macro_drivers as a02
+    from src.models import model07_ridge_india_transmission as m07, model09_portfolio_companion as m09
+
+    sc_eq = a01.get_global_scorecard("Equity_Index")
+    if abs(float(sc_eq["rf_rate_pct"]) - 0.0) > 1e-6:
+        raise AssertionError(f"v2.1 Regression: Equity_Index rf_rate_pct must be 0.0%, got {sc_eq['rf_rate_pct']}.")
+    race_1y = a01.get_normalized_race_series(window="1Y")["summary_df"]
+    merged_1y = sc_eq["scorecard_df"][["Ticker", "ReturnBasis", "CAGR_1Y_Pct"]].merge(
+        race_1y[["Ticker", "WindowReturn_Pct"]], on="Ticker", how="inner"
+    )
+    if len(merged_1y) != 8 or "000001.SS" not in set(merged_1y["Ticker"]):
+        raise AssertionError(f"v2.1 Regression: Equity_Index Race must include all 8 indices incl. 000001.SS.")
+    max_1y_diff = float((merged_1y["CAGR_1Y_Pct"] - merged_1y["WindowReturn_Pct"]).abs().max())
+    if max_1y_diff > 0.01:
+        raise AssertionError(f"v2.1 Regression: Chart 1 vs Table 2 1Y drift detected (max_diff={max_1y_diff:.2f}%).")
+    dax_basis = str(merged_1y.loc[merged_1y["Ticker"] == "^GDAXI", "ReturnBasis"].iloc[0])
+    ftse_basis = str(merged_1y.loc[merged_1y["Ticker"] == "^FTSE", "ReturnBasis"].iloc[0])
+    if "Total Return" not in dax_basis or "Price Return" not in ftse_basis:
+        raise AssertionError(f"v2.1 Regression: ReturnBasis broken (^GDAXI={dax_basis}, ^FTSE={ftse_basis}).")
+
+    # 6. v2.1 Poka-Yoke: Safe-Haven Crash Beta (XLP Defensive Equity, BZ=F not labeled Equity)
+    sh_df = a02.audit_safe_haven_effectiveness()["haven_df"]
+    xlp_verdict = str(sh_df.loc[sh_df["Ticker"] == "XLP", "Verdict"].iloc[0])
+    bz_verdict = str(sh_df.loc[sh_df["Ticker"] == "BZ=F", "Verdict"].iloc[0])
+    if "Defensive Equity" not in xlp_verdict or "High-Beta" in xlp_verdict:
+        raise AssertionError(f"v2.1 Regression: XLP misclassified as '{xlp_verdict}'.")
+    if "Equity" in bz_verdict:
+        raise AssertionError(f"v2.1 Regression: Commodity BZ=F mislabeled as Equity ('{bz_verdict}').")
+
+    # 7. v2.1 Poka-Yoke: Zero-Drift M09 (no NVDA $40k hype) & zero blind '(Holiday)' tags in M07
+    r9_nvda = m09.recommend_portfolio_companion("NVDA", "Moderate", 10000.0, 3, "$")
+    nvda_p50 = float(r9_nvda["mc_summary"]["solo_a_p50"])
+    if nvda_p50 > 12000.0:
+        raise AssertionError(f"v2.1 Regression: M09 Zero-Drift failed (NVDA 3Y P50=${nvda_p50:,.0f} > $12,000).")
+    r7_ind = m07.run_india_transmission_engine()
+    for k_df, v_df in r7_ind.items():
+        if isinstance(v_df, pd.DataFrame) and v_df.astype(str).apply(lambda c: c.str.contains(r"\(Holiday\)", regex=True)).any().any():
+            raise AssertionError(f"v2.1 Regression: Blind '(Holiday)' tag found in M07.{k_df}.")
+
     return (
-        f"4/4 Poka-Yoke controls verified (M6 stale caught | M8 5% outage caught | "
-        f"OHLC cell-cap=4/4 | analytics06 All-N Sortino parity={syn_out['Net_Sortino']:.2f}=={expected_sortino:.2f})"
+        f"7/7 Poka-Yoke controls verified (M6 stale | M8 outage | OHLC cap=4/4 | "
+        f"A06 Sortino={syn_out['Net_Sortino']:.2f} | 8/8 1Y parity={max_1y_diff:.2f}% | "
+        f"XLP Defensive | M09 Zero-Drift P50=${nvda_p50:,.0f})"
     )
 
 

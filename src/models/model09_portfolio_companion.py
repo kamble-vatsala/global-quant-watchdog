@@ -38,7 +38,7 @@ from sklearn.covariance import LedoitWolf
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DB_PATH = PROJECT_ROOT / "data" / "global_quant_lakehouse.duckdb"
 
-RISK_FREE_ANNUAL = 0.0425
+RISK_FREE_ANNUAL = 0.0  # Consistent cross-currency excess-return floor (matches A01/A06/A07/M08)
 
 # Candidate Companion B pool: strictly investable, liquid global ETFs, Hedges, Sectors & 6 Bellwethers
 COMPANION_CANDIDATES: list[str] = [
@@ -172,8 +172,8 @@ def _portfolio_stats(r_arr: np.ndarray) -> dict[str, float]:
     ann_vol_pct = ann_vol_dec * 100.0
     sharpe = (cagr_dec - RISK_FREE_ANNUAL) / max(ann_vol_dec, 1e-6)
 
-    neg = r_arr[r_arr < 0.0]
-    down_dev = float(np.sqrt(np.mean(neg ** 2)) * np.sqrt(252.0)) if len(neg) > 5 else ann_vol_dec
+    down_sq = np.minimum(r_arr, 0.0) ** 2
+    down_dev = float(np.sqrt(np.mean(down_sq)) * np.sqrt(252.0)) if len(r_arr) > 20 else ann_vol_dec
     sortino = (cagr_dec - RISK_FREE_ANNUAL) / max(down_dev, 1e-6)
 
     dd = (eq / np.maximum.accumulate(eq)) - 1.0
@@ -217,10 +217,14 @@ def _moving_block_bootstrap_mc(
     offsets = np.arange(block_size)
     idx_mat = (starts[:, :, None] + offsets[None, None, :]).reshape(n_sims, -1)[:, :n_steps]
 
-    sim_r_a = r_a[idx_mat]
-    sim_r_b = r_blend[idx_mat]
+    # Zero-drift centering strips historical mean drift (e.g., NVDA 2015-2026 boom) so simulation measures
+    # pure tail risk, volatility clustering, and diversification protection rather than extrapolating past returns.
+    r_a_zero = r_a - float(np.mean(r_a))
+    r_b_zero = r_blend - float(np.mean(r_blend))
+    sim_r_a = r_a_zero[idx_mat]
+    sim_r_b = r_b_zero[idx_mat]
 
-    # Cumulative wealth paths starting at `budget`
+    # Zero-drift risk-envelope paths starting at `budget`
     wealth_a = budget * np.cumprod(1.0 + sim_r_a, axis=1)
     wealth_b = budget * np.cumprod(1.0 + sim_r_b, axis=1)
 
@@ -574,24 +578,22 @@ def recommend_portfolio_companion(
         ),
         "ds_methodology": (
             f"Screened {len(candidates)} verified non-clone global companions via Timezone-Safe 2-Day Crisis Correlations "
-            f"(VIX >= 20), Ledoit-Wolf Shrinkage Covariance, monthly drift-rebalanced utility optimization (net of 10 bps "
-            f"rebalance slippage), and a 1,000-path Moving Block-Bootstrap Monte Carlo (10-weekday contiguous blocks "
-            f"preserving fat tails & volatility clustering)."
+            f"(VIX >= 20), Ledoit-Wolf Shrinkage Covariance, monthly rebalanced optimization (10 bps slippage, rf=0%), "
+            f"and a 1,000-path Zero-Drift Moving Block-Bootstrap (historical returns de-meaned before sampling 10-weekday blocks "
+            f"so results measure pure tail risk & crisis protection without extrapolating past bull markets)."
         ),
         "key_insight": (
-            f"For a {risk_key} investor holding {asset_a} ({curr_sym}{budget_val:,.0f}, {hz_yrs}Y horizon), the #1 quantitative "
-            f"companion is {top1['Companion_Name']} ({top_cand} — {top1['Diversification_Role']}, Crisis Corr = {top1['Crisis_Corr']:.3f}) "
-            f"at a {int(top1['Alloc_A_Pct'])}% / {int(top1['Alloc_B_Pct'])}% split ({curr_sym}{top1['Budget_A']:,.0f} {asset_a} + "
-            f"{curr_sym}{top1['Budget_B']:,.0f} {top_cand}). This blend cuts historical Max Drawdown by {top1['MaxDD_Saved_Pts']:+.2f} pts "
-            f"({solo_stats['MaxDD_Pct']:.2f}% -> {top1['Blend_MaxDD_Pct']}%), moves Sharpe from {solo_stats['Sharpe']:.2f} -> "
-            f"{top1['Blend_Sharpe']}, lifts the {hz_yrs}Y P10 Monte Carlo Stress Floor by {curr_sym}{mcs['p10_floor_gain']:+,.0f} "
-            f"({curr_sym}{mcs['solo_a_p10']:,.0f} -> {curr_sym}{mcs['blend_p10']:,.0f}), and cuts {hz_yrs}Y Probability of Loss by "
-            f"{mcs['loss_prob_reduction_pts']:+.1f} pts ({mcs['solo_a_prob_loss_pct']}% -> {mcs['blend_prob_loss_pct']}%)."
+            f"Historical Risk & Stress Pairing for {asset_a} ({risk_key}, {curr_sym}{budget_val:,.0f}, {hz_yrs}Y envelope): "
+            f"Top diversifier is {top1['Companion_Name']} ({top_cand} — {top1['Diversification_Role']}, Crisis Corr = {top1['Crisis_Corr']:.3f}) "
+            f"at {int(top1['Alloc_A_Pct'])}% / {int(top1['Alloc_B_Pct'])}% ({curr_sym}{top1['Budget_A']:,.0f} + {curr_sym}{top1['Budget_B']:,.0f}). "
+            f"Historically cut Max Drawdown by {top1['MaxDD_Saved_Pts']:+.2f} pts ({solo_stats['MaxDD_Pct']:.2f}% -> {top1['Blend_MaxDD_Pct']}%) "
+            f"and raised the Zero-Drift P10 bad-luck risk floor by {curr_sym}{mcs['p10_floor_gain']:+,.0f} "
+            f"({curr_sym}{mcs['solo_a_p10']:,.0f} -> {curr_sym}{mcs['blend_p10']:,.0f}) — not a future return forecast."
         ),
         "graph_summary": (
-            f"1,000-Path Moving Block-Bootstrap Fan Chart ({hz_yrs}Y horizon): Pairing {asset_a} with {top_cand} narrows "
-            f"downside dispersion, raising the bad-luck P10 ending floor to {curr_sym}{mcs['blend_p10']:,.0f} vs. "
-            f"{curr_sym}{mcs['solo_a_p10']:,.0f} solo."
+            f"Zero-Drift Risk Envelope ({hz_yrs}Y, 1,000 block-bootstrap paths with mean return centered at 0% to remove recency bias): "
+            f"Pairing {asset_a} with {top_cand} narrows tail loss dispersion, lifting the P10 stress floor to "
+            f"{curr_sym}{mcs['blend_p10']:,.0f} vs. {curr_sym}{mcs['solo_a_p10']:,.0f} solo."
         ),
         "table_summary": (
             f"Top 5 quantitative companions ranked for {asset_a} ({risk_key}, {hz_yrs}Y) strictly across verified DuckDB "

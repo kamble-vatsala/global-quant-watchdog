@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Global Top-5 Markets Quant & Turmoil Watchdog</title>
+  <title>Global Quant & Turmoil Watchdog</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
@@ -11,64 +11,84 @@
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-  <!-- Sticky Top Institutional Watchdog Header -->
+  <!-- Sticky Top Watchdog Header -->
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand-block">
         <div class="brand-icon">GW</div>
         <div>
-          <div class="brand-title">Global Top-5 Markets Quant &amp; Turmoil Watchdog</div>
-          <div class="brand-subtitle">US · UK/EU · Japan · China/HK · India | DuckDB Lakehouse · 7 Analytics · 9 AI/ML Models · Six Sigma SPC</div>
+          <div class="brand-title">Global Quant &amp; Turmoil Watchdog</div>
+          <div class="brand-subtitle">US · UK/EU · Japan · China/HK · India | DuckDB · FastAPI · Cloud Run · BigQuery · Six Sigma SPC</div>
         </div>
       </div>
 
       <div class="header-pills">
         <span id="hdr-watchdog-pill" class="pill pill-amber">
           <span>&#9679;</span>
-          <span id="hdr-watchdog-text">Loading 7-Pillar Turmoil Gauge...</span>
+          <span id="hdr-watchdog-text">Loading Turmoil Gauge...</span>
         </span>
-        <span id="hdr-lakehouse-pill" class="pill mono">DuckDB: 35 Assets</span>
-        <a id="hdr-looker-link" href="https://lookerstudio.google.com/reporting/be6b77a7-f4b3-4816-876f-c149a981f08e" target="_blank" rel="noopener" class="pill" title="Open Live 4-Page BigQuery + Looker Studio Executive BI Deck">
-        &#128202; Live BI Deck
+        <span id="hdr-lakehouse-pill" class="pill mono">As-Of: Loading...</span>
+        <button type="button" class="pill pill-btn" onclick="openGlossaryModal('start')" title="Plain-English definitions of every Finance, ML, Six Sigma & Cloud term">
+          &#128214; Glossary &amp; Guide
+        </button>
+        <a id="hdr-github-link" href="https://github.com/kamble-vatsala/global-quant-watchdog" target="_blank" rel="noopener" class="pill" title="Inspect Source Code, Automated Tests & DMAIC Audit Trail on GitHub">
+          &#128187; GitHub Code
         </a>
-        <a href="/docs" target="_blank" rel="noopener" class="pill">
-          &#9889; Swagger API (/docs)
+        <a id="hdr-looker-link" href="https://lookerstudio.google.com/reporting/be6b77a7-f4b3-4816-876f-c149a981f08e" target="_blank" rel="noopener" class="pill" title="Open Live 4-Page BigQuery + Looker Studio Executive BI Deck">
+          &#128202; Live BI Deck
+        </a>
+        <a href="/docs" target="_blank" rel="noopener" class="pill" title="Interactive Read-Only FastAPI OpenAPI Specification">
+          &#9889; API (/docs)
         </a>
       </div>
     </div>
   </header>
 
-  <!-- Regulatory & Anti-Leakage Compliance Strip -->
+  <!-- Clear Educational Disclaimer Strip -->
   <div class="compliance-strip">
-    <strong>EDUCATIONAL QUANTITATIVE ANALYTICS ONLY — NOT INVESTMENT ADVICE:</strong>
-    100% public EOD market data (2015–2026) · Strict T-1 Western-to-East anti-leakage lag · Realistic 10 bps execution slippage · Not personalized SEBI/SEC advice.
+    <strong>EDUCATIONAL ANALYTICS ONLY — NOT INVESTMENT ADVICE:</strong>
+    100% public end-of-day (EOD) market data (2015–Present) · US closes lagged 1 trading day for Asia/India · 10 bps trading slippage modeled · Live RSS news labeled separately on Tab 2.
   </div>
 
-  <!-- 4-Tab Navigation Bar -->
+  <!-- Plain-English Purpose & Live Answer Strip -->
+  <section class="purpose-strip" aria-label="Executive Market Brief">
+    <div>
+      <div class="purpose-question">How stressed are global markets today, and what does it mean for India?</div>
+      <div id="exec-purpose-answer" class="purpose-answer">
+        Evaluating 35 global assets, macro stress gauges, and prior-day Wall Street cues for India's Nifty 50...
+      </div>
+    </div>
+    <div class="purpose-actions">
+      <button type="button" class="sub-pill" onclick="switchTab('tab3')">View India 9:15 AM Gap Model &rarr;</button>
+      <button type="button" class="sub-pill" onclick="openGlossaryModal('start')">New Here? Read Guide</button>
+    </div>
+  </section>
+
+  <!-- 4-Tab Navigation Bar (Clean Mobile-Safe Labels) -->
   <nav class="tabbar-wrap" aria-label="Watchdog Console Tabs">
     <div class="tabbar">
       <button class="tab-btn active" data-tab="tab1" onclick="switchTab('tab1')">
-        <span class="tab-kicker">Tab 1 · Modules A01 &amp; A02</span>
-        <span class="tab-name">Global Market Pulse &amp; Macro Stress</span>
-        <span class="tab-desc">Base-100 Race, Animated Risk-Return, 6 Macro Gauges &amp; Safe Havens</span>
+        <span class="tab-kicker">Tab 1</span>
+        <span class="tab-name">Markets</span>
+        <span class="tab-desc">Base-100 Race, Custom EOD Dates, Macro Gauges &amp; Safe Havens</span>
       </button>
 
       <button class="tab-btn" data-tab="tab2" onclick="switchTab('tab2')">
-        <span class="tab-kicker">Tab 2 · Modules A03, A04, A05 &amp; A07</span>
-        <span class="tab-name">Contagion, Spillover &amp; Bellwethers</span>
-        <span class="tab-desc">Crisis Correlation Jump, Granger Lead-Lag, 5-Crisis Replay &amp; Live News</span>
+        <span class="tab-kicker">Tab 2</span>
+        <span class="tab-name">Contagion</span>
+        <span class="tab-desc">Crisis Correlations, Spillovers, Historical Crises &amp; Live RSS News</span>
       </button>
 
       <button class="tab-btn" data-tab="tab3" onclick="switchTab('tab3')">
-        <span class="tab-kicker">Tab 3 · Models M01 – M09</span>
-        <span class="tab-name">9-Model AI/ML/Quant Suite</span>
-        <span class="tab-desc">Turbulence, GARCH, HMM, IsoForest, PCA, XGBoost+SHAP, India Ridge &amp; Companion</span>
+        <span class="tab-kicker">Tab 3</span>
+        <span class="tab-name">Models</span>
+        <span class="tab-desc">India Opening Gap, GARCH, HMM, XGBoost+SHAP &amp; Risk Companion</span>
       </button>
 
       <button class="tab-btn" data-tab="tab4" onclick="switchTab('tab4')">
-        <span class="tab-kicker">Tab 4 · Module A06 &amp; Unified Brief</span>
-        <span class="tab-name">Six Sigma Turmoil Control &amp; Brief</span>
-        <span class="tab-desc">7-Pillar Watchdog Gauge, Shewhart ±3σ SPC, Whipsaw COPQ &amp; DMAIC</span>
+        <span class="tab-kicker">Tab 4</span>
+        <span class="tab-name">Risk Brief</span>
+        <span class="tab-desc">0–100 Turmoil Gauge, Control Limits (SPC), Cost of False Signals (COPQ) &amp; DMAIC</span>
       </button>
     </div>
   </nav>
@@ -81,7 +101,8 @@
     </div>
   </main>
 
-  <!-- Modular Tab Scripts (Strictly One File Per Tab + Shared Engine) -->
+  <!-- Modular Frontend Scripts (One Responsibility Per File) -->
+  <script src="/static/glossary.js"></script>
   <script src="/static/app.js"></script>
   <script src="/static/tab1_pulse.js"></script>
   <script src="/static/tab2_contagion.js"></script>

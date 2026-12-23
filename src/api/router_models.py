@@ -217,11 +217,17 @@ def api_m08_tactical_backtest(
 # MODEL 9: PORTFOLIO COMPANION SIMULATOR (PYDANTIC VALIDATED POST)
 # =============================================================================
 class CompanionRequest(BaseModel):
-    asset_a: str = Field("NVDA", description="Existing verified asset holding (e.g. NVDA, RELIANCE.NS, ^NSEI, SPY)")
+    asset_a: str = Field(
+        "NVDA",
+        min_length=1,
+        max_length=20,
+        pattern=r"^[A-Za-z0-9\^\.\-=]+$",
+        description="Existing verified asset holding (e.g. NVDA, RELIANCE.NS, ^NSEI, SPY)",
+    )
     risk_appetite: Literal["Conservative", "Moderate", "Aggressive"] = "Moderate"
     budget: float = Field(10000.0, ge=100.0, le=100_000_000.0)
     horizon_years: Literal[1, 3, 5] = 3
-    currency: str | None = Field(None, description="Optional '$' or '₹' (auto-detected if omitted)")
+    currency: Literal["$", "₹"] | None = Field(None, description="Optional '$' or '₹' (auto-detected if omitted)")
 
 
 @router.get("/m09/universe")

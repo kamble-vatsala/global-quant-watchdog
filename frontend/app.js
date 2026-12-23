@@ -7,20 +7,85 @@ const WATCHDOG_STATE = {
   activeTab: "tab1",
   briefCache: null,
   lakehouseCache: null,
+  healthCache: null,
 };
 
+// High-contrast, visually distinct 10-color palette (eliminates Emerald/Teal & Amber/Orange collisions)
 const PALETTE = [
-  "#38bdf8", // Cyan
-  "#10b981", // Emerald
-  "#f59e0b", // Amber
-  "#f43f5e", // Rose
-  "#a78bfa", // Violet
-  "#fb923c", // Orange
-  "#2dd4bf", // Teal
-  "#e879f9", // Fuchsia
-  "#60a5fa", // Blue
-  "#facc15", // Yellow
+  "#38bdf8", // Sky Blue
+  "#f43f5e", // Crimson Rose
+  "#10b981", // Emerald Green
+  "#facc15", // Bright Gold
+  "#a855f7", // Vivid Purple
+  "#fb923c", // Warm Orange
+  "#e2e8f0", // Crisp Silver-White
+  "#ec4899", // Hot Magenta
+  "#84cc16", // Lime
+  "#60a5fa", // Steel Blue
 ];
+
+// Human-readable column titles (replaces raw SQL snake_case headers cleanly across all tables)
+const HUMAN_COL_LABELS = {
+  AssetName: "Asset",
+  ReturnBasis: "Return Basis",
+  LatestDate: "As-Of Date",
+  LatestClose: "Close",
+  LatestLevel: "Level",
+  Ret_1D_Pct: "1D %",
+  Ret_5D_Pct: "5D %",
+  Ret_10D_Pct: "10D %",
+  Ret_1M_Pct: "1M %",
+  Ret_3M_Pct: "3M %",
+  Ret_6M_Pct: "6M %",
+  Ret_YTD_Pct: "YTD %",
+  CAGR_1Y_Pct: "1Y %",
+  CAGR_3Y_Pct: "3Y CAGR",
+  CAGR_5Y_Pct: "5Y CAGR",
+  CAGR_10Y_Pct: "10Y CAGR",
+  CAGR_Full_Pct: "Full CAGR",
+  AnnVol_Pct: "Ann. Vol %",
+  MaxDD_Pct: "Max DD %",
+  CurrentDD_Pct: "Curr. DD %",
+  Dist_SMA200_Pct: "vs 200D SMA",
+  TrendState: "200D Trend",
+  Move_1D: "1D Move",
+  Move_1M: "1M Move",
+  Move_YTD: "YTD Move",
+  HistPct_2015_26: "2015+ Pct",
+  Pct_252D: "1Y Pct",
+  ZScore_252D: "252D Z-Score",
+  StressState: "Status",
+  CrashDay_Mean_bps: "Crash Mean (bps)",
+  Crash_Beta_vs_SP500: "Crash Beta",
+  CrashDay_WinRate_Pct: "Crash Win %",
+  HighVIX_Mean_bps: "VIX>=25 (bps)",
+  Corr_With_SP500_Calm: "Calm Corr",
+  Corr_With_SP500_Crash: "Crash Corr",
+  AvgAbsOvernight_Pct: "Avg |Overnight| %",
+  AvgAbsIntraday_Pct: "Avg |Intraday| %",
+  OvernightShare_Pct: "Overnight Share %",
+  Outbound_DeltaR2_Sum: "Gross Outbound ΔR²",
+  Inbound_DeltaR2_Sum: "Inbound ΔR²",
+  Net_Spillover_Score: "Net Spillover",
+  Strong_Edges_Out: "Strong Out",
+  Strong_Edges_In: "Strong In",
+  Global_Role: "Role",
+  Cpk_2PctLane: "Cpk (±2% Lane)",
+  Downside_Shock_DPMO: "Shock DPMO",
+  LCL_3Sigma_Pct: "Lower Limit (-3σ)",
+  UCL_3Sigma_Pct: "Upper Limit (+3σ)",
+  Total_OneWay_Trades: "Trades",
+  Total_RoundTrips: "Round-Trips",
+  Total_Whipsaw_Defects: "Whipsaws (<=20D)",
+  Avg_Whipsaw_RoundTrip_Pct: "Whipsaw %",
+  Avg_Whipsaw_DPMO: "Whipsaw DPMO",
+  Avg_Slippage_COPQ_bps_yr: "Slippage COPQ (bps/yr)",
+  Avg_Net_CAGR_Pct: "Net CAGR %",
+  Avg_Net_MaxDD_Pct: "Net Max DD %",
+  Avg_Net_Sharpe: "Net Sharpe",
+  Avg_Net_Sortino: "Net Sortino",
+  Whipsaw_Defects: "Whipsaws (<=20D)",
+};
 
 async function apiGet(path) {
   const res = await fetch(path);
@@ -103,19 +168,32 @@ const PLOTLY_CONFIG = {
   modeBarButtonsToRemove: ["lasso2d", "select2d"],
 };
 
+// Keeps Key Empirical Takeaway visible immediately; tucks deep Domain/DS context into a clean 1-click drawer
 function renderRecruiterNotes(notes) {
   if (!notes) return "";
   const fc = notes.finance_context || "";
   const ds = notes.ds_methodology || "";
   const ki = notes.key_insight || "";
   if (!fc && !ds && !ki) return "";
-  return `
-    <div class="recruiter-grid">
-      ${fc ? `<div class="recruiter-box"><div class="r-head">1. Domain &amp; Macro Context</div><div>${escapeHtml(fc)}</div></div>` : ""}
-      ${ds ? `<div class="recruiter-box"><div class="r-head">2. Data Science &amp; Anti-Leakage Rigor</div><div>${escapeHtml(ds)}</div></div>` : ""}
-      ${ki ? `<div class="recruiter-box insight"><div class="r-head">3. Key Empirical Takeaway</div><div>${escapeHtml(ki)}</div></div>` : ""}
-    </div>
-  `;
+
+  const takeawayHtml = ki
+    ? `<div class="takeaway-banner"><strong>Key Finding:</strong> ${escapeHtml(ki)}</div>`
+    : "";
+
+  const drawerHtml =
+    fc || ds
+      ? `
+    <details class="method-drawer">
+      <summary>&#9656; Show Domain Context &amp; Data Science Methodology</summary>
+      <div class="method-drawer-body">
+        ${fc ? `<div class="recruiter-box"><div class="r-head">Domain &amp; Macro Context</div><div>${escapeHtml(fc)}</div></div>` : ""}
+        ${ds ? `<div class="recruiter-box"><div class="r-head">Methodology &amp; Validation Notes</div><div>${escapeHtml(ds)}</div></div>` : ""}
+      </div>
+    </details>
+  `
+      : "";
+
+  return takeawayHtml + drawerHtml;
 }
 
 function renderGraphSummary(text) {
@@ -128,30 +206,86 @@ function renderTableSummary(text) {
   return `<div class="summary-callout table-sum"><strong>&#128203; Table Summary:</strong> ${escapeHtml(text)}</div>`;
 }
 
+function formatNumberClean(colName, rawVal) {
+  const val = Object.is(rawVal, -0) || rawVal === 0 ? 0 : rawVal;
+  const col = colName.toLowerCase();
+  const isIntCol =
+    Number.isInteger(val) &&
+    (col.includes("count") ||
+      col.includes("obs") ||
+      col.includes("days") ||
+      col.includes("sessions") ||
+      col.includes("trades") ||
+      col.includes("trips") ||
+      col.includes("defects") ||
+      col.includes("edges") ||
+      col.includes("breach") ||
+      col.includes("year") ||
+      col.includes("rank") ||
+      col.includes("order") ||
+      col.includes("month"));
+  if (isIntCol) return val.toLocaleString();
+  const isThreeDec = col.includes("corr") || col.includes("beta") && !col.includes("crash_beta");
+  const digits = isThreeDec ? 3 : col.includes("bps") || col.includes("pct_252") || col.includes("histpct") || col.includes("dpmo") ? 1 : 2;
+  return val.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
+
 function formatCell(colName, val) {
   if (val === null || val === undefined || val === "") return '<span style="color:#64748b">—</span>';
   const col = colName.toLowerCase();
 
-  // Status / Traffic Light / Regime Badges
+  // Status / Traffic Light / Regime Badges (check positive safe-haven labels BEFORE generic 'CRISIS' keyword!)
   if (typeof val === "string") {
     const up = val.toUpperCase();
-    if (up.includes("OUT OF CONTROL") || up.includes("RED") || up.includes("STRESSED") || up.includes("CRISIS") || up.includes("BEARISH") || up.includes("SEVERE")) {
-      return `<span class="badge badge-red">${escapeHtml(val)}</span>`;
-    }
-    if (up.includes("AMBER") || up.includes("WATCH") || up.includes("CAUTION") || up.includes("ELEVATED") || up.includes("HIGH (5")) {
-      return `<span class="badge badge-amber">${escapeHtml(val)}</span>`;
-    }
-    if (up.includes("IN CONTROL") || up.includes("GREEN") || up.includes("CALM") || up.includes("PASS") || up.includes("UPTREND") || up.includes("BULLISH") || up.includes("KEPT")) {
+    if (
+      up.includes("TRUE CRISIS SAFE HAVEN") ||
+      up.includes("DEFENSIVE EQUITY") ||
+      up.includes("IN CONTROL") ||
+      up.includes("GREEN") ||
+      up.includes("CALM") ||
+      up.includes("NORMAL") ||
+      up.includes("PASS") ||
+      up.includes("UPTREND") ||
+      up.includes("BULLISH") ||
+      up.includes("KEPT") ||
+      up.includes("COMPLETE")
+    ) {
       return `<span class="badge badge-green">${escapeHtml(val)}</span>`;
     }
-    if (up.includes("DOWNTREND") || up.includes("UNRECOVERED")) {
+    if (
+      up.includes("PARTIAL CUSHION") ||
+      up.includes("LOWER-BETA") ||
+      up.includes("AMBER") ||
+      up.includes("WATCH") ||
+      up.includes("CAUTION") ||
+      up.includes("ELEVATED") ||
+      up.includes("HIGH (5") ||
+      up.includes("MARKET-LIKE") ||
+      up.includes("LOW-N")
+    ) {
+      return `<span class="badge badge-amber">${escapeHtml(val)}</span>`;
+    }
+    if (
+      up.includes("OUT OF CONTROL") ||
+      up.includes("RED") ||
+      up.includes("STRESS (") ||
+      up.includes("STRESSED") ||
+      up.includes("CRISIS") ||
+      up.includes("BEARISH") ||
+      up.includes("SEVERE") ||
+      up.includes("DOWNTREND") ||
+      up.includes("UNRECOVERED") ||
+      up.includes("HIGH-BETA")
+    ) {
       return `<span class="badge badge-red">${escapeHtml(val)}</span>`;
     }
     return escapeHtml(val);
   }
 
-  // Signed Return / BPS / Cushion Coloring
+  // Signed Return / BPS / Cushion Coloring (eliminates -0 and aligns decimal precision)
   if (typeof val === "number") {
+    const clean = Object.is(val, -0) || val === 0 ? 0 : val;
+    const formatted = formatNumberClean(colName, clean);
     const isSignedMetric =
       col.includes("ret") ||
       col.includes("cagr") ||
@@ -160,17 +294,18 @@ function formatCell(colName, val) {
       col.includes("spread") ||
       col.includes("net_spillover") ||
       col.includes("gain") ||
-      col.includes("saved");
+      col.includes("saved") ||
+      col.includes("zscore");
     if (isSignedMetric) {
-      const cls = val > 0 ? "val-pos" : val < 0 ? "val-neg" : "";
-      const prefix = val > 0 ? "+" : "";
-      return `<span class="mono ${cls}">${prefix}${val.toLocaleString()}</span>`;
+      const cls = clean > 0 ? "val-pos" : clean < 0 ? "val-neg" : "";
+      const prefix = clean > 0 ? "+" : "";
+      return `<span class="mono ${cls}">${prefix}${formatted}</span>`;
     }
     if (col.includes("dd") || col.includes("var")) {
-      const cls = val < -15 ? "val-neg" : val < 0 ? "val-warn" : "val-pos";
-      return `<span class="mono ${cls}">${val.toLocaleString()}</span>`;
+      const cls = clean < -15 ? "val-neg" : clean < 0 ? "val-warn" : "val-pos";
+      return `<span class="mono ${cls}">${formatted}</span>`;
     }
-    return `<span class="mono">${val.toLocaleString()}</span>`;
+    return `<span class="mono">${formatted}</span>`;
   }
   return escapeHtml(val);
 }
@@ -181,7 +316,14 @@ function renderDataTable(rows, columns = null, maxRows = 60) {
   }
   const cols = columns || Object.keys(rows[0]);
   const slice = rows.slice(0, maxRows);
-  const thead = cols.map((c) => `<th>${escapeHtml(c.replace(/_/g, " "))}</th>`).join("");
+  const thead = cols
+    .map((c) => {
+      const label = HUMAN_COL_LABELS[c] || c.replace(/_/g, " ");
+      const tip = typeof COL_TOOLTIPS !== "undefined" ? COL_TOOLTIPS[c] : null;
+      const content = tip && typeof renderTermTip === "function" ? renderTermTip(label, tip) : escapeHtml(label);
+      return `<th>${content}</th>`;
+    })
+    .join("");
   const tbody = slice
     .map((r) => {
       const tds = cols.map((c) => `<td>${formatCell(c, r[c])}</td>`).join("");
@@ -196,21 +338,41 @@ function renderLoader(msg = "Loading quantitative analytics...") {
 }
 
 function renderError(err) {
-  return `<div class="card" style="border-color:rgba(244,63,94,0.5)"><strong style="color:#fda4af">Module Error:</strong> ${escapeHtml(err.message || err)}</div>`;
+  return `
+    <div class="card" style="border-color:rgba(244,63,94,0.5)">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+        <div>
+          <strong style="color:#fda4af">Unable to load module data:</strong>
+          <span>${escapeHtml(err && err.message ? err.message : err)}</span>
+        </div>
+        <button type="button" class="sub-pill active" onclick="switchTab(WATCHDOG_STATE.activeTab)">Retry &#8635;</button>
+      </div>
+    </div>
+  `;
 }
 
 async function hydrateTopHeader() {
   try {
-    const [lh, brief] = await Promise.all([
+    const [health, lh, brief] = await Promise.all([
+      apiGet("/api/health"),
       apiGet("/api/meta/lakehouse-health"),
       apiGet("/api/models/unified-watchdog-brief"),
     ]);
+    WATCHDOG_STATE.healthCache = health;
     WATCHDOG_STATE.lakehouseCache = lh;
     WATCHDOG_STATE.briefCache = brief;
 
+    const asOfDate = (health && health.latest_market_date) || (lh && lh.date_end) || "—";
     const lhPill = document.getElementById("hdr-lakehouse-pill");
     if (lhPill) {
-      lhPill.textContent = `DuckDB: ${lh.asset_count} Assets · ${lh.date_end}`;
+      if (health && health.is_stale) {
+        lhPill.className = "pill mono pill-stale";
+        lhPill.textContent = `As-Of: ${asOfDate} (${health.data_age_days}d old)`;
+        lhPill.title = "Data is older than 4 calendar days — refresh pipeline to sync latest market closes.";
+      } else {
+        lhPill.className = "pill mono";
+        lhPill.textContent = `EOD As-Of: ${asOfDate} · ${lh.asset_count} Assets`;
+      }
     }
 
     const wPill = document.getElementById("hdr-watchdog-pill");
@@ -220,9 +382,25 @@ async function hydrateTopHeader() {
       const verdict = brief.traffic_light_verdict || "";
       wPill.className = "pill " + (score >= 60 ? "pill-red" : score >= 35 ? "pill-amber" : "pill-green");
       wText.textContent = `Global Turmoil: ${score}/100 (${verdict.split(":")[0]})`;
+
+      const purposeEl = document.getElementById("exec-purpose-answer");
+      if (purposeEl) {
+        const india = brief.india_premarket_cue || {};
+        const gapVal = india.implied_opengap_bps !== undefined ? `${india.implied_opengap_bps > 0 ? "+" : ""}${india.implied_opengap_bps} bps` : "—";
+        const staleTag = health && health.is_stale ? ` · <span class="badge badge-amber">Data ${health.data_age_days}d old</span>` : "";
+        purposeEl.innerHTML = `
+          As of <strong>${escapeHtml(asOfDate)}</strong> (EOD): Global market stress reads
+          <strong>${score}/100 (${escapeHtml(verdict.split(":")[0])})</strong> with VIX at <strong>${escapeHtml(brief.external_vix)}</strong>.
+          For India's Nifty 50, prior-day global cues imply a 9:15 AM opening gap of <strong>${escapeHtml(gapVal)}</strong> (${escapeHtml(india.bias || "Neutral")})${staleTag}.
+        `;
+      }
     }
   } catch (e) {
     console.warn("Header hydration notice:", e);
+    const purposeEl = document.getElementById("exec-purpose-answer");
+    if (purposeEl) {
+      purposeEl.textContent = "Live summary temporarily unavailable — click any tab below or refresh to retry.";
+    }
   }
 }
 

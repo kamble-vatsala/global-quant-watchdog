@@ -1,31 +1,48 @@
-# Global Top-5 Markets Quant & Turmoil Watchdog
+# Global Top-5 Markets Quant & Turmoil Watchdog (`v2.1`)
 
-**An end-to-end, SR 11-7 audited quantitative risk, cross-market contagion, 9-model AI/ML, and Six Sigma SPC monitoring platform** covering **35 global market assets** across the **US, UK/Europe, Japan, China/HK, and India** (`2015–2026`).
+**An end-to-end quantitative risk, cross-market contagion, 9-model econometric/ML, and Six Sigma SPC monitoring prototype** covering **35 global market assets** across the **US, UK/Europe, Japan, China/HK, and India** (`2015–Present`), built on a 100% free open-source stack.
+
+> **Educational Analytics Only — Not Investment Advice:** Uses 100% public end-of-day (EOD) market data. US closes are lagged 1 trading day (`T-1`) for Asia/India to prevent timezone leakage, and tactical backtests include `10 bps` one-way trading slippage.
 
 ---
 
-## Live Production Deployments
+## Live Deployments & Verification Links
 
-| Layer | Live Endpoint | Purpose |
+| Layer | Live Link | What It Verifies / Shows |
 | :--- | :--- | :--- |
-| **Interactive Dark-Theme Web App** | **[https://global-quant-watchdog-kamblevatsala.cloud.run/](https://global-quant-watchdog-kamblevatsala.cloud.run/)** | 4-Tab Plotly UI, live 7-pillar turmoil gauge, crisis replays & interactive portfolio stress tester (`M09`) |
-| **FastAPI Swagger API Docs** | **[https://global-quant-watchdog-kamblevatsala.cloud.run/docs](https://global-quant-watchdog-kamblevatsala.cloud.run/docs)** | Interactive OpenAPI 3.1 explorer across all 24 production endpoints |
-| **Live Health & CTQ Probe** | **[https://global-quant-watchdog-kamblevatsala.cloud.run/api/health](https://global-quant-watchdog-kamblevatsala.cloud.run/api/health)** | Verifies DuckDB readiness (`35` assets) & `< 250 ms` Six Sigma latency CTQ (`1.32 ms` live) |
-| **Executive BI Deck (Looker Studio)** | **[Live 4-Page Looker Studio Dashboard](https://lookerstudio.google.com/reporting/be6b77a7-f4b3-4816-876f-c149a981f08e)** | Boardroom BI backed by 6 automated Gold BigQuery Sandbox marts refreshed via GitHub Actions |
-
-> **Compliance Notice:** *100% public End-of-Day (EOD) market data. Educational quantitative analytics and model risk engineering prototype ONLY — not personalized SEBI/SEC investment advice.*
+| **Interactive Dark-Theme Web App** | **[https://global-quant-watchdog-kamblevatsala.cloud.run/](https://global-quant-watchdog-kamblevatsala.cloud.run/)** | 4-Tab Plotly console (`Markets`, `Contagion`, `Models`, `Risk Brief`), custom EOD date pickers, hover tooltips & searchable plain-English Glossary |
+| **FastAPI OpenAPI Explorer** | **[https://global-quant-watchdog-kamblevatsala.cloud.run/docs](https://global-quant-watchdog-kamblevatsala.cloud.run/docs)** | 25 read-only `GET` endpoints + 1 Pydantic-bounded stateless `POST` simulator (no public write/retrain endpoints) |
+| **Health, Freshness & CTQ Probe** | **[https://global-quant-watchdog-kamblevatsala.cloud.run/api/health](https://global-quant-watchdog-kamblevatsala.cloud.run/api/health)** | Verifies DuckDB readiness (`35` assets), `latest_market_date`, `data_age_days`, `is_stale` alert, and `< 250 ms` warm CTQ |
+| **Executive BI Deck (Looker Studio)** | **[Live 4-Page Looker Studio Dashboard](https://lookerstudio.google.com/reporting/be6b77a7-f4b3-4816-876f-c149a981f08e)** | Backed by 6 Gold BigQuery Sandbox marts (`128` verified fields) generated from the same unified brief logic |
+| **Audit Trail & Automated CI Runs** | **[DMAIC CAPA Log (`05_DMAIC`)](docs_consulting/05_DMAIC_Control_and_Damage_Control.md)** · **[GitHub Actions](https://github.com/kamble-vatsala/global-quant-watchdog/actions)** | Full log of `16` closed CAPAs (Rounds 1–4, including external peer-review fixes) and live `10/10` CI/CD regression runs |
 
 ---
 
-## Executive Highlights (Verified in Live CI/CD Run #5 — As Of Dec 2026)
+## Core Empirical Findings & Engineering Controls
 
-* **Full SR 11-7 Model Risk Sign-Off (`10/10` CAPAs Closed):** Subjected all 7 high-risk pipeline, ML, backtesting, and BI modules to **3 rounds of independent adversarial red-teaming**, closing 10/10 verified CAPAs and 5 Round-2 control-design findings (`[GO FOR DEPLOYMENT]`).
-* **Automated 10/10 CI/CD & Poka-Yoke Regression Gate:** Every GitHub Actions run executes `verify_all_outputs.py` covering cross-mart sync, independent NYSE session completeness (`SPY = 3,009/3,009`, `missing = 0`), mutually exclusive cell-level **`BronzeDPMO = 0.00`**, **`4/4` Poka-Yoke negative-injection tests** (stale-date rejection, 5% ETF outage rejection, OHLC cell-cap enforcement, closed-form All-N Sortino parity), and **exact ordered `125`-field BigQuery schema verification**.
-* **India Global Transmission & Market Efficiency Proof (`M07`):** Strictly causal `T-1` Ridge/Lasso models (with Friday-to-Monday 24/7 Bitcoin weekend settlement) explain **`24.72%` OOS R²** of Nifty 50's **9:15 AM IST Opening Gap**, dropping to **`6.89%`** on Full-Day returns and **`-0.50%`** on Intraday trading—empirically confirming rapid global shock pricing at the Mumbai open.
-* **Six Sigma Whipsaw & Slippage COPQ Reduction (`A06` & `M08`):**
-  * **6-Strategy Tactical Backtester (`M08`):** Flagship Adaptive Safe-Haven allocation (`GLD/TLT/Cash`, Day-0 Cash init, 10 bps one-way slippage, `rf = 0%` Arithmetic Sharpe & All-N Sortino) cuts non-tautological `<= 20D` Whipsaw DPMO by **`70.3%`** vs. Naive `VIX > 20` (`$169.55` vs. `$95.13` ending wealth on `$100`).
-  * **Six Sigma SPC & COPQ Audit (`A06`):** Upgrading from Standard 200D SMA Trend to the Six Sigma Regime Filter (`50/200 + VIX < 28 + 10D Hold`) across 7 US-listed global ETFs on an independent NYSE 252-day calendar reduces annual slippage CAGR drag (**COPQ**) by **`59.9%`** (`84.8 -> 34.0 bps/yr`, All-N Sortino = **`0.55`**).
-* **Explainable Forward Turmoil ML (`M06`):** Timestamp-purged (`Target_End_Date < Test_Start_Date`) Monotonic XGBoost + L2 Logistic Hybrid Ensemble beats both VIX-Only and Trailing 20D Vol baselines on PR-AUC and Brier Score across 5D and 20D horizons, with verified **`0.00e+00` TreeSHAP additivity error**.
+* **India Global Transmission & Market Efficiency (`M07`):** Prior-day (`T-1`) global closes (including settled Friday-to-Monday 24/7 Bitcoin weekend moves) explain **`~24.8%` out-of-sample R²** of Nifty 50's **9:15 AM IST Opening Gap**, dropping to **`~7.0%`** on Full-Day returns and **`~-0.5%`** on Post-Open Intraday trading—empirically showing that global news gets priced almost immediately at the Mumbai open.
+* **Cost of False Signals — Whipsaw DPMO & Slippage COPQ (`A06` & `M08`):**
+  * Across 7 US-listed global ETFs on an independent NYSE 252-day calendar (`10 bps` slippage, `rf = 0.0%`), upgrading from a standard 200D SMA trend filter to a regime-filtered cooldown (`50/200 + VIX < 28 + 10D Hold`) cuts annual slippage drag (**COPQ**) by **`~60%`** (`85.0 -> 33.8 bps/yr`) and cuts short-term (`<= 20D`) whipsaw defects sharply.
+  * In the 6-strategy tactical backtester (`M08`), the adaptive safe-haven sleeve (`GLD/TLT/Cash`, Day-0 Cash init) cuts `<= 20D` whipsaws by **`~71%`** vs. a naive `VIX > 20` trigger.
+* **SR 11-7–Aligned Self-Validation & `7/7` Poka-Yoke Regression Gate (`verify_all_outputs.py`):** Inspired by Federal Reserve SR 11-7 model risk principles (framed transparently as **developer self-validation and automated regression testing**, not an independent regulatory bank audit). Every CI run executes `10/10` gates: cross-mart date sync, independent NYSE calendar coverage (`SPY missing = 0`), cell-level `BronzeDPMO = 0.00`, `7/7` active Poka-Yoke controls (stale-date rejection, 5% ETF outage rejection, OHLC cell cap, closed-form All-N Sortino parity, `0.00%` 8-index 1Y parity, `XLP` Crash Beta classification, and Zero-Drift `M09` protection), and exact ordered BigQuery schema parity.
+
+---
+
+## 9-Model Inventory, Simple Baselines & Known Limits
+
+| Model | File (`src/models/`) | Question Answered | Simple Baseline | Empirical Proof / Key Output | Key Limitation |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **M01** | `model01_mahalanobis_turbulence.py` | Are cross-market correlations breaking today? | Rolling univariate vol | Expanding Ledoit-Wolf Mahalanobis percentile | Backward-looking EOD covariance |
+| **M02** | `model02_garch_cross_vol.py` | Is volatility accelerating across 18 global assets? | 20D historical std | Student-t GARCH(1,1) + 80/20 OOS QLIKE & 95% VaR | Assumes stationary GARCH parameters |
+| **M03** | `model03_hmm_global_regimes.py` | Are global equities in a Calm or Risk-Off regime? | Static VIX threshold | Strictly causal (filtered) Hamilton 2-state HMM | Lagged transitions during sudden crashes |
+| **M04** | `model04_isolation_forest_shocks.py` | Are multi-asset moves structurally anomalous? | Linear Z-score | Walk-forward non-linear cross-asset anomaly score | Unsupervised (flags unusual rallies too) |
+| **M05** | `model05_pca_global_factors.py` | Which past market eras resemble today? | Correlation table | PCA risk factors + K-Means historical analogs | Historical analogs do not repeat identically |
+| **M06** | `model06_xgboost_turmoil_clf.py` | Which cross-asset drivers explain 5D/20D stress? | VIX-Only & 20D Vol | Timestamp-purged Monotonic XGB + exact TreeSHAP (`0.00e+00` err); incremental lift over VIX (`~0.78` vs `0.77`) | EOD attribution overlay; cannot foresee unpriced overnight exogenous shocks |
+| **M07** | `model07_ridge_india_transmission.py` | How do prior-day global moves hit Nifty 50? | Zero / AR(1) lag | Strict `T-1` Ridge/Lasso + Campbell–Thompson OOS R² (`~24.8%` Open Gap vs `~-0.5%` Intraday) | Public EOD lower bound; excludes paid pre-open GIFT Nifty & intraday USD/INR |
+| **M08** | `model08_tactical_backtester.py` | Does regime filtering cut drawdowns & slippage? | Buy & Hold, 60/40, Naive VIX>20 | 6-strategy backtest (10 bps slippage, `rf = 0%`, All-N Sortino, `<= 20D` whipsaws) | Dev-era rule thresholds; stylized uniform slippage |
+| **M09** | `model09_portfolio_companion.py` | How much does Companion B shrink tail risk? | 100% Solo Asset A | Clone-blocked Ledoit-Wolf + 1,000-path **Zero-Drift** Block Bootstrap + 4-crisis replay | Zero-drift (`0%` mean) risk envelope only — **not** a future return forecast |
+
+*(Supported by 7 standalone analytical modules in `src/analytics/`: `A01` Market Pulse & Custom EOD Race, `A02` 6 Macro Stress Gauges & Crash Beta Safe Havens, `A03` Calm vs. Crisis Contagion, `A04` Gross vs. Net Granger Spillover, `A05` 5-Crisis Stress Replay, `A06` Shewhart ±3σ SPC & COPQ, and `A07` Systemic Bellwethers & Live RSS News.)*
 
 ---
 
@@ -40,52 +57,16 @@
    [ TIER 1: BATCH BI PIPELINE ]                         [ TIER 2: INTERACTIVE WEB & API ]
    GitHub Actions (Daily CI/CD)                          GitHub `main` -> Cloud Build
      1. fetch_global_markets.py (Bronze Parquet)           1. Non-root Python 3.11 Dockerfile
-     2. build_quant_lakehouse.py (DuckDB + NYSE Cal)       2. Fresh SR 11-7 DuckDB Lakehouse
-     3. export_bi_marts.py (6 Explicit-Schema Marts)       3. FastAPI + Background 9-Model Warmup
-     4. verify_all_outputs.py (10/10 Gates + Neg-Inj)      4. Google Cloud Run (Scale-to-Zero)
+     2. build_quant_lakehouse.py (DuckDB + NYSE Cal)       2. Fresh DuckDB Lakehouse
+     3. export_bi_marts.py (6 Explicit-Schema Marts)       3. FastAPI + Pre-Warmed Tab 1 & 9-Model Cache
+     4. verify_all_outputs.py (10/10 Gates, 7/7 PY)        4. Google Cloud Run (Scale-to-Zero)
               |                                               Min=0 | Max=3 | Request-Based
               v                                                         |
-     Google BigQuery Sandbox (125 Verified Fields)                      v
+     Google BigQuery Sandbox (128 Verified Fields)                      v
               |                                          HTTPS Custom Domain (.cloud.run)
-              v                                            - Dark-Theme 4-Tab Plotly App (/)
-     Looker Studio (4-Page Executive BI Deck)              - OpenAPI Swagger Docs (/docs)
+              v                                            - Dark-Theme 4-Tab Console + Glossary (/)
+     Looker Studio (4-Page Executive BI Deck)              - Read-Only OpenAPI Swagger Docs (/docs)
 ```
-
----
-
-## Modular Repository Structure (`One Model = One File`)
-
-```text
-global-quant-watchdog/
-├── docs_consulting/              # 5-Phase Six Sigma DMAIC Consulting Pack
-│   ├── 01_Project_Charter_and_Define.md
-│   ├── 02_DMAIC_Measure_and_Data_Audit.md
-│   ├── 03_DMAIC_Analyze_and_Modeling.md
-│   ├── 04_DMAIC_Improve_and_Backtest.md
-│   └── 05_DMAIC_Control_and_Damage_Control.md   # Full SR 11-7 CAPA Log (Rounds 1-3)
-├── src/
-│   ├── pipeline/                 # Lakehouse, BI Exporter & 10/10 Verification Gate
-│   │   ├── fetch_global_markets.py
-│   │   ├── build_quant_lakehouse.py             # Independent NYSE Calendar & 8/8 T-1 Lag Checks
-│   │   ├── audit_ground_truth.py
-│   │   ├── export_bi_marts.py                   # Fail-Fast _require_select & Explicit BQ Schemas
-│   │   └── verify_all_outputs.py                # 10/10 Automated + Poka-Yoke Neg-Injection Suite
-│   ├── analytics/                # Phase A: 7 Standalone Quantitative Analytics Modules (A01-A07)
-│   ├── models/                   # Phase B: 9 Standalone AI/ML & Econometric Models (M01-M09)
-│   └── api/                      # Phase C: Modular FastAPI Routers, TTL Cache & Smoke Suite
-├── frontend/                     # Modular Dark-Theme UI Shell + 4 Separate Tab Modules
-├── .github/workflows/            # Automated Daily CI/CD Refresh & 10/10 Gate
-├── Dockerfile                    # Hardened Non-Root Production Container (libgomp1 + OMP=1)
-├── .dockerignore
-└── requirements.txt
-```
-
----
-
-## Model & Analytics Inventory
-
-* **Phase A — 7 Analytics Modules (`src/analytics/`):** `A01` Global Market Scorecard & US 23x5 Microstructure · `A02` 6-Pillar Macro Drivers & 24/7 BTC Weekend Radar · `A03` Calm vs. Crisis Correlation Contagion · `A04` Granger Lead-Lag Spillover · `A05` 5-Crisis Historical Stress Replay (Native Trading & Calendar Recovery) · `A06` Six Sigma Shewhart I-MR (±3σ) SPC & Slippage COPQ · `A07` 6 Global Bellwethers & Live News Sentiment.
-* **Phase B — 9 Quantitative & ML Models (`src/models/`):** `M01` Mahalanobis Multi-Asset Turbulence · `M02` Student-t GARCH(1,1) Stress Scanner (18 Assets) · `M03` Causal Hamilton Markov-Switching HMM · `M04` Isolation Forest Structural Shock Detector · `M05` PCA + K-Means Historical Regime Analogs · `M06` Timestamp-Purged Monotonic XGBoost + Exact TreeSHAP (5D & 20D) · `M07` India `T-1` Ridge/Lasso Transmission (Campbell–Thompson OOS R²) · `M08` 6-Strategy Tactical Safe-Haven Backtester · `M09` Interactive Portfolio Stress Companion.
 
 ---
 
@@ -97,11 +78,11 @@ python -m venv venv
 venv\Scripts\activate            # Windows PowerShell (macOS/Linux: source venv/bin/activate)
 pip install -r requirements.txt
 
-# 2. Fetch Bronze EOD data & build the SR 11-7 verified DuckDB lakehouse
+# 2. Fetch fresh public EOD data & build the DuckDB lakehouse
 python src/pipeline/fetch_global_markets.py
 python src/pipeline/build_quant_lakehouse.py
 
-# 3. Export 6 Gold BI Marts & run local 9/9 SR 11-7 + Poka-Yoke verification gate
+# 3. Export 6 Gold BI Marts & run the local 9/9 verification gate (7/7 Poka-Yoke controls)
 python src/pipeline/export_bi_marts.py
 python src/pipeline/verify_all_outputs.py --from-csv
 
@@ -112,6 +93,9 @@ uvicorn src.api.main:app --reload --port 8080
 
 ---
 
-## Transparent Methodological Boundaries (SR 11-7 Disclosure)
+## Known Limitations, Operational Guardrails & Engineering Role of AI
 
-As documented in `docs_consulting/05_DMAIC_Control_and_Damage_Control.md`, this platform is designed as a **research and risk-monitoring prototype**: tactical rule thresholds (SMA100 safe-haven gates, VIX `28/32`, 10D cooldown) reflect development-era calibration (`2022–2026` sub-periods are explicitly labeled as dev-era backtests); backtests assume uniform `10 bps` one-way ETF slippage (stress-tested to `50 bps`) and a `0.0%` Cash floor consistent with `rf = 0.0%` excess Sharpe/Sortino; and Model 7 represents a strict `T-1` pre-open causal lower bound excluding live GIFT Nifty or overnight futures.
+* **Warm vs. Cold-Start Latency:** Google Cloud Run scales to zero (`Min=0`, `Max=3`) to stay strictly at `$0/month`. After idle periods, the first cold-start request takes **~4–8 seconds** while the container boots and pre-warms Tab 1; subsequent warm API requests serve under the **`< 250 ms` CTQ** target.
+* **Data Freshness & Dual-Tier Sync:** Tier 1 (BigQuery/Looker Studio) refreshes via scheduled GitHub Actions, while Tier 2 (Cloud Run's embedded DuckDB) refreshes on `main` pushes/rebuilds. Both surfaces display an explicit **`EOD As-Of` date**, and `/api/health` flags `is_stale: true` if data exceeds 4 calendar days. BigQuery Sandbox enforces free-tier quotas (1 TB/mo queries, no DML); if Sandbox limits were ever hit, the DuckDB + Cloud Run app continues operating independently.
+* **Finance & Statistical Boundaries:** Cash equity indices (`^GSPC`, `^FTSE`, `^NSEI`, `^N225`) are **Price Return** (excluding dividends), while Germany's `^GDAXI` natively includes dividends (**Total Return**) — labeled explicitly via `ReturnBasis` (use `Equity_ETF` for dividend-adjusted comparisons). All multi-currency Sharpe and All-N Sortino ratios use `rf = 0.0%`. Shewhart `±3σ` SPC limits are in-sample descriptive baselines on fat-tailed returns. US 23×5 extended-hours results (`n ≈ 11` post-Dec 6 sessions) are explicitly flagged as a low-power pilot. Tactical thresholds in `M08`/`A06` reflect dev-era calibration; true untouched prospective tracking starts post-Dec 2026.
+* **Engineering Workflow & Role of AI:** Architecture, problem framing, Six Sigma DMAIC governance, market-domain selection, deployment operations, and final QA sign-off were driven by the author; AI assistants were used transparently as coding accelerators and adversarial code/UX red-team reviewers (alongside independent human peer review, whose findings are logged in `CAPA-11` through `CAPA-16` inside `docs_consulting/05_DMAIC_Control_and_Damage_Control.md`).

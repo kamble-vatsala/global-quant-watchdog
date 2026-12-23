@@ -1,17 +1,13 @@
 /* ==========================================================================
    Project 2B: Global Top-5 Markets Quant & Turmoil Watchdog
-   Tab 4: Six Sigma Global Turmoil Control & Unified Brief (`tab4_control.js`)
-   Consumes:
-     - /api/models/unified-watchdog-brief
-     - /api/analytics/a06/spc-bundle & /spc-trace
-     - /api/meta/dmaic-status & /lakehouse-health
+   Tab 4: Unified Risk Brief, Control Limits (SPC) & DMAIC Governance (`tab4_control.js`)
    ========================================================================== */
 
 let _t4SpcTicker = "^GSPC";
 
 async function renderTab4Control(container) {
   container.innerHTML = renderLoader(
-    "Loading Tab 4: 7-Pillar Composite Turmoil Gauge, Six Sigma Shewhart ±3σ SPC & DMAIC Control Board..."
+    "Loading Tab 4: Unified 7-Pillar Turmoil Gauge, Control Limits (Shewhart ±3σ SPC) & DMAIC Board..."
   );
 
   try {
@@ -29,13 +25,30 @@ async function renderTab4Control(container) {
     const syncEv = (spcBundle.synchronized_breaches && spcBundle.synchronized_breaches.top_sync_events_df) || [];
     const whipSum = (spcBundle.whipsaw_copq && spcBundle.whipsaw_copq.summary_df) || [];
 
+    const gapBps = Number(indiaCue.implied_opengap_bps || 0);
+    const gapCls = gapBps > 0 ? "val-pos" : gapBps < 0 ? "val-neg" : "";
+    const c2cBps = Number(indiaCue.implied_c2c_ridge_bps || 0);
+
+    const spcTip = renderTermTip(
+      "Shewhart I-MR ±3σ SPC",
+      "Six Sigma Statistical Process Control: separates normal daily market noise from extreme -3σ special-cause crash days."
+    );
+    const copqTip = renderTermTip(
+      "Whipsaw DPMO & Slippage COPQ",
+      "Defects Per Million Opportunities (losing <=20D trades) and Cost of Poor Quality (annual bps lost to 10 bps trading slippage)."
+    );
+    const dmaicTip = renderTermTip(
+      "Six Sigma DMAIC",
+      "Define, Measure, Analyze, Improve, Control — structured 5-phase engineering & quality governance lifecycle."
+    );
+
     container.innerHTML = `
       <!-- SECTION 1: 7-PILLAR UNIFIED GLOBAL WATCHDOG GAUGE & EXECUTIVE BRIEF -->
       <div class="card">
         <div class="card-title-row">
           <div>
-            <div class="card-title">1. Unified 7-Pillar Global Turmoil Gauge &amp; Executive Brief (${escapeHtml(brief.as_of_date)})</div>
-            <span class="latency-tag">Synthesizes M1 Turbulence · M2 GARCH · M3 HMM · M4 IsoForest · M6 XGBoost · M8 Tactical · A6 SPC</span>
+            <div class="card-title">1. Unified Global Turmoil Gauge &amp; Executive Brief (EOD As-Of ${escapeHtml(brief.as_of_date)})</div>
+            <span class="latency-tag">Combines 7 independent risk engines (Turbulence, GARCH, HMM, IsoForest, XGBoost, Tactical Backtest &amp; SPC) · Synced with Looker BI Deck</span>
           </div>
           <span class="badge ${brief.composite_turmoil_score >= 60 ? "badge-red" : brief.composite_turmoil_score >= 35 ? "badge-amber" : "badge-green"}">
             ${escapeHtml(brief.traffic_light_verdict)}
@@ -49,15 +62,20 @@ async function renderTab4Control(container) {
           </div>
           <div style="display:flex;flex-direction:column;justify-content:space-between;gap:12px">
             <div class="recruiter-box insight" style="margin:0">
-              <div class="r-head">Recommended Institutional Posture</div>
+              <div class="r-head">Educational Risk Posture Summary</div>
               <div style="font-size:0.92rem;font-weight:700">${escapeHtml(brief.recommended_posture)}</div>
             </div>
             <div class="recruiter-box" style="margin:0">
-              <div class="r-head">India Nifty 50 (^NSEI) Next-Session Pre-Market Cue</div>
-              <div>Implied 9:15 AM Opening Gap: <strong class="val-pos">${indiaCue.implied_opengap_bps > 0 ? "+" : ""}${indiaCue.implied_opengap_bps} bps</strong> (${escapeHtml(indiaCue.bias)}) · Full-Day Ridge: ${indiaCue.implied_c2c_ridge_bps > 0 ? "+" : ""}${indiaCue.implied_c2c_ridge_bps} bps</div>
+              <div class="r-head">India Nifty 50 (^NSEI) Next-Session Pre-Market Cue (Strict T-1 EOD)</div>
+              <div>
+                Implied 9:15 AM Opening Gap:
+                <strong class="${gapCls}">${gapBps > 0 ? "+" : ""}${indiaCue.implied_opengap_bps} bps</strong>
+                (${escapeHtml(indiaCue.bias)}) · Full-Day Ridge:
+                <strong>${c2cBps > 0 ? "+" : ""}${indiaCue.implied_c2c_ridge_bps} bps</strong>
+              </div>
             </div>
             <div class="recruiter-box" style="margin:0">
-              <div class="r-head">Live 7-Pillar Watchdog Synthesis</div>
+              <div class="r-head">Live 7-Pillar Synthesis</div>
               <ul style="padding-left:18px;margin-top:4px;color:var(--text-primary)">
                 ${bullets.map((b) => `<li style="margin-bottom:5px">${escapeHtml(b)}</li>`).join("")}
               </ul>
@@ -71,14 +89,14 @@ async function renderTab4Control(container) {
         </div>
       </div>
 
-      <!-- SECTION 2: SIX SIGMA SHEWHART I-MR (±3σ) INTERACTIVE CONTROL CHART -->
+      <!-- SECTION 2: DAILY CONTROL LIMITS (SHEWHART I-MR ±3σ SPC) -->
       <div class="card">
         <div class="card-title-row">
           <div>
-            <div class="card-title">2. Six Sigma Shewhart I-MR (&plusmn;3&sigma;) Global Control Chart &amp; Capability (Cpk)</div>
-            <span class="latency-tag">Module A06 · Special-Cause Crash Detection vs. &plusmn;2.0% Daily Stability Corridor</span>
+            <div class="card-title">2. Daily Market Control Limits (${spcTip}) &amp; Stability (Cpk)</div>
+            <span class="latency-tag">In-Sample Descriptive Baseline on Fat-Tailed Returns · Special-Cause Crash Detection vs. &plusmn;2.0% Lane</span>
           </div>
-          <div class="control-row">
+          <div class="control-row" id="t4-spc-pills">
             ${["^GSPC", "^NDX", "^NSEI", "^N225", "^FTSE", "^GDAXI", "000001.SS", "^HSI"]
               .map(
                 (tk) =>
@@ -97,11 +115,11 @@ async function renderTab4Control(container) {
         </div>
       </div>
 
-      <!-- SECTION 3: WHIPSAW DPMO & COPQ SAVINGS + SYNCHRONIZED GLOBAL -3σ PANICS -->
+      <!-- SECTION 3: COST OF FALSE SIGNALS (WHIPSAW DPMO & COPQ) + SYNCHRONIZED CRASHES -->
       <div class="grid-2">
         <div class="card">
           <div class="card-title-row">
-            <div class="card-title">3. Six Sigma Whipsaw DPMO &amp; 10 bps Slippage COPQ Audit</div>
+            <div class="card-title">3. Cost of False Signals (${copqTip})</div>
           </div>
           ${renderDataTable(whipSum)}
           ${renderGraphSummary(spcBundle.whipsaw_copq && spcBundle.whipsaw_copq.notes && spcBundle.whipsaw_copq.notes.graph_summary)}
@@ -120,9 +138,10 @@ async function renderTab4Control(container) {
       <div class="card">
         <div class="card-title-row">
           <div>
-            <div class="card-title">5. Five-Phase Six Sigma DMAIC Governance &amp; DuckDB Lakehouse Telemetry</div>
-            <span class="latency-tag">Lakehouse: ${lhRes.lakehouse_size_mb} MB · ${Number(lhRes.total_rows || 0).toLocaleString()} Rows · Cache Hit Rate: ${lhRes.cache_telemetry ? lhRes.cache_telemetry.hit_rate_pct : 0}%</span>
+            <div class="card-title">5. Five-Phase ${dmaicTip} Governance &amp; Live DuckDB Telemetry</div>
+            <span class="latency-tag">Lakehouse: ${lhRes.lakehouse_size_mb} MB · ${Number(lhRes.total_rows || 0).toLocaleString()} Rows · Cache Hit Rate: ${lhRes.cache_telemetry ? lhRes.cache_telemetry.hit_rate_pct : 0}% · Dynamically Synced</span>
           </div>
+          <button type="button" class="sub-pill" onclick="openGlossaryModal('sixsigma')">&#128214; Six Sigma Guide</button>
         </div>
         ${renderDataTable(dmaicRes.phases || [])}
         <div style="margin-top:14px">
@@ -196,13 +215,14 @@ function drawT4SpcControlChart(spcTrace) {
 
 async function updateT4SpcTrace(tk) {
   _t4SpcTicker = tk;
-  document.querySelectorAll("#tab4-spc-pills, .card-title-row .sub-pill").forEach((b) => {
-    if (["^GSPC", "^NDX", "^NSEI", "^N225", "^FTSE", "^GDAXI", "000001.SS", "^HSI"].includes(b.textContent)) {
-      b.classList.toggle("active", b.textContent === tk);
-    }
-  });
-  const spcTrace = await apiGet(`/api/analytics/a06/spc-trace?ticker=${encodeURIComponent(tk)}&lookback_days=252`);
-  drawT4SpcControlChart(spcTrace);
-  const gEl = document.getElementById("t4-spc-gsummary");
-  if (gEl) gEl.innerHTML = renderGraphSummary(spcTrace.notes && spcTrace.notes.graph_summary);
+  document.querySelectorAll("#t4-spc-pills .sub-pill").forEach((b) => b.classList.toggle("active", b.textContent === tk));
+  try {
+    const spcTrace = await apiGet(`/api/analytics/a06/spc-trace?ticker=${encodeURIComponent(tk)}&lookback_days=252`);
+    drawT4SpcControlChart(spcTrace);
+    const gEl = document.getElementById("t4-spc-gsummary");
+    if (gEl) gEl.innerHTML = renderGraphSummary(spcTrace.notes && spcTrace.notes.graph_summary);
+  } catch (err) {
+    const gEl = document.getElementById("t4-spc-gsummary");
+    if (gEl) gEl.innerHTML = renderError(err);
+  }
 }

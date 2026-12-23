@@ -35,7 +35,7 @@ function renderTab3Models(container) {
   container.innerHTML = `
     <div class="card" style="padding:14px 18px">
       <div class="card-title-row" style="margin-bottom:10px">
-        <div class="card-title">Phase B — 9 Standalone Quantitative, Econometric &amp; Machine Learning Models</div>
+        <div class="card-title">Quantitative, Econometric &amp; Machine Learning Models (9 Modular Engines)</div>
         <span class="badge badge-green">One Model = One File · Zero Look-Ahead Leakage</span>
       </div>
       <div class="control-row" id="t3-model-pills">
@@ -364,7 +364,7 @@ async function renderM06(vp) {
   vp.innerHTML = `
     <div class="card">
       <div class="card-title-row">
-        <div class="card-title">Model 6: Purged Walk-Forward Monotonic XGBoost &amp; TreeSHAP (${_t3XgbHorizon}D Turmoil)</div>
+        <div class="card-title">Model 6: Explainable Risk Attribution (Purged Monotonic XGBoost + TreeSHAP, ${_t3XgbHorizon}D)</div>
         <div class="control-row">
           <button class="sub-pill ${_t3XgbHorizon === 5 ? "active" : ""}" onclick="changeM06Horizon(5)">5-Day Horizon</button>
           <button class="sub-pill ${_t3XgbHorizon === 20 ? "active" : ""}" onclick="changeM06Horizon(20)">20-Day Horizon</button>
@@ -444,7 +444,7 @@ async function renderM07(vp) {
   vp.innerHTML = `
     <div class="card">
       <div class="card-title-row">
-        <div class="card-title">Model 7: Strict T-1 Overnight Global-to-India (Nifty 50 ^NSEI) Transmission</div>
+        <div class="card-title">Model 7: Prior-Day (T-1) Global-to-India Nifty 50 Opening Gap &amp; Transmission</div>
         <span class="badge badge-green">Next Open Gap Cue: ${ls.live_pred_opengap_bps > 0 ? "+" : ""}${ls.live_pred_opengap_bps} bps</span>
       </div>
       ${renderRecruiterNotes(res.notes)}
@@ -564,8 +564,8 @@ async function renderM09(vp) {
     <div class="card">
       <div class="card-title-row">
         <div>
-          <div class="card-title">Model 9: Portfolio Companion Simulator (&ldquo;Own Asset A &rarr; Pair with Companion B&rdquo;)</div>
-          <span class="latency-tag">Clone-Blocked Crisis Correlation + Ledoit-Wolf + 1,000-Path Block-Bootstrap Monte Carlo</span>
+          <div class="card-title">Model 9: Historical Stress &amp; Zero-Drift Risk Companion (&ldquo;Own Asset A &rarr; Pair with Companion B&rdquo;)</div>
+          <span class="latency-tag">Clone-Blocked Crisis Correlation + Ledoit-Wolf + 1,000-Path Zero-Drift Risk Bootstrap (0% Expected Drift &mdash; Not a Return Forecast)</span>
         </div>
       </div>
 
@@ -636,7 +636,7 @@ async function renderM09(vp) {
       { type: "scatter", mode: "lines", name: `100% ${ps.asset_a} Alone P50 Median`, x: fan.map((r) => `M${r.Month}`), y: fan.map((r) => r.SoloA_P50), line: { color: "#38bdf8", width: 2 } },
       { type: "scatter", mode: "lines", name: `100% ${ps.asset_a} Alone P10 Floor`, x: fan.map((r) => `M${r.Month}`), y: fan.map((r) => r.SoloA_P10), line: { color: "#f43f5e", dash: "dot", width: 1.8 } },
     ],
-    darkPlotlyLayout({ yaxis: { title: `Simulated Wealth (${ps.currency})`, gridcolor: "rgba(51,65,85,0.45)" } }),
+    darkPlotlyLayout({ yaxis: { title: `Zero-Drift Risk Envelope (${ps.currency}, 0% Mean Return)`, gridcolor: "rgba(51,65,85,0.45)" } }),
     PLOTLY_CONFIG
   );
 }

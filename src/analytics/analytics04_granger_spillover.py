@@ -221,6 +221,7 @@ def compute_clock_aligned_transmission() -> dict[str, Any]:
 
     leaderboard_df = pd.DataFrame(net_rows).sort_values("Net_Spillover_Score", ascending=False).reset_index(drop=True)
     top_edge = edges_df.iloc[0]
+    top_gross_tx = leaderboard_df.sort_values("Outbound_DeltaR2_Sum", ascending=False).iloc[0]
     top_tx = leaderboard_df.iloc[0]
     top_rx = leaderboard_df.iloc[-1]
     sig_bonf_total = int(edges_df["Sig_Bonferroni"].sum())
@@ -239,18 +240,20 @@ def compute_clock_aligned_transmission() -> dict[str, Any]:
         "key_insight": (
             f"Strongest Directed Global Shock Channel: {top_edge['SourceMarket']} -> {top_edge['TargetMarket']} "
             f"(β = {top_edge['Shock_Beta']:.3f}, Incremental ΔR² = {top_edge['Delta_R2_Pct']:.2f}%, t = {top_edge['HC3_TStat']:.2f}, "
-            f"{top_edge['ClockRule']}). {sig_bonf_total}/56 directed global pathways pass strict Bonferroni significance. "
-            f"#1 Global Shock Exporter: {top_tx['Market']} (Net = {top_tx['Net_Spillover_Score']:+.1f}); "
-            f"#1 Shock Receiver: {top_rx['Market']} (Net = {top_rx['Net_Spillover_Score']:+.1f})."
+            f"{top_edge['ClockRule']}). {sig_bonf_total}/56 pathways pass Bonferroni significance. "
+            f"#1 Gross Shock Exporter: {top_gross_tx['Market']} (Outbound ΔR² = {top_gross_tx['Outbound_DeltaR2_Sum']:.1f}); "
+            f"#1 Net Exporter (Most Insulated): {top_tx['Market']} (Net = {top_tx['Net_Spillover_Score']:+.1f}); "
+            f"#1 Net Receiver: {top_rx['Market']} (Net = {top_rx['Net_Spillover_Score']:+.1f})."
         ),
         "graph_summary": (
-            f"Heatmap rows = Shock Source (Exporter), columns = Shock Target (Receiver). Values show Incremental ΔR² (%) "
-            f"explained by the immediate causal shock; {top_tx['Market']} dominates outbound transmission while "
-            f"{top_rx['Market']} absorbs the heaviest inbound spillover."
+            f"Heatmap rows = Shock Source (Exporter), columns = Shock Target (Receiver). Values show Incremental ΔR² (%): "
+            f"{top_gross_tx['Market']} sends out the largest gross shock volume ({top_gross_tx['Outbound_DeltaR2_Sum']:.1f}), "
+            f"{top_tx['Market']} ranks #1 Net ({top_tx['Net_Spillover_Score']:+.1f}) due to lower inbound sensitivity, and "
+            f"{top_rx['Market']} absorbs the heaviest net inbound spillover."
         ),
         "table_summary": (
-            "Net_Spillover_Score = Outbound Significant ΔR² minus Inbound Significant ΔR² across all 7 peers. "
-            "Positive = Net Global Shock Exporter; Negative = Net Global Shock Absorber."
+            "Outbound ΔR² = total gross shocks sent to peers; Inbound ΔR² = shocks absorbed from peers; "
+            "Net_Spillover_Score = Outbound minus Inbound (markets with tighter domestic insulation can rank higher on Net even when Wall Street exports more Gross shocks)."
         ),
     }
 

@@ -104,20 +104,30 @@ def get_macro_stress_dashboard(lookback_days: int = 365) -> dict[str, Any]:
             move_1m = f"{(latest_val - c_1m):+.2f} pts" if c_1m is not None else "—"
             move_ytd = f"{(latest_val - c_ytd):+.2f} pts" if c_ytd is not None else "—"
 
-        # Full-history percentile rank (2015–Present) & 252-day Z-score
+        # 252-day stationary rolling Z-score & 1Y percentile (+ full-history percentile for mean-reverting level gauges)
         hist_pct = float((g["Close"] <= latest_val).mean() * 100.0)
         tail_252 = g["Close"].tail(252)
+        pct_252 = float((tail_252 <= latest_val).mean() * 100.0)
         mu_252 = float(tail_252.mean())
         sd_252 = float(tail_252.std(ddof=1))
         z_252 = (latest_val - mu_252) / sd_252 if sd_252 > 1e-8 else 0.0
 
-        # Domain-aware stress classification
+        # Domain-aware, directionally explicit stress classification
         if tk == "^VIX":
             state = "STRESS (Panic)" if latest_val >= 25.0 else ("ELEVATED (Caution)" if latest_val >= 20.0 else "CALM")
         elif tk == "^TNX":
             state = "STRESS (Tight Rates)" if latest_val >= 4.75 else ("ELEVATED (High Rates)" if latest_val >= 4.25 else "CALM")
         else:
-            state = "STRESS (2σ Extreme)" if abs(z_252) >= 2.0 else ("ELEVATED (1.25σ)" if abs(z_252) >= 1.25 else "NORMAL")
+            if z_252 >= 2.0:
+                state = "STRESS (+2σ Spike)"
+            elif z_252 <= -2.0:
+                state = "STRESS (-2σ Selloff)"
+            elif z_252 >= 1.25:
+                state = "ELEVATED (+1.25σ High)"
+            elif z_252 <= -1.25:
+                state = "ELEVATED (-1.25σ Drop)"
+            else:
+                state = "NORMAL"
 
         rows.append(
             {
@@ -129,6 +139,7 @@ def get_macro_stress_dashboard(lookback_days: int = 365) -> dict[str, Any]:
                 "Move_1M": move_1m,
                 "Move_YTD": move_ytd,
                 "HistPct_2015_26": round(hist_pct, 1),
+                "Pct_252D": round(pct_252, 1),
                 "ZScore_252D": round(z_252, 2),
                 "StressState": state,
             }
@@ -144,24 +155,28 @@ def get_macro_stress_dashboard(lookback_days: int = 365) -> dict[str, Any]:
     ts["Close"] = ts["Close"].round(2)
 
     stressed = radar_df[radar_df["StressState"].str.startswith(("STRESS", "ELEVATED"))]
-    stressed_names = ", ".join(f"{r['Ticker']} ({r['LatestLevel']})" for _, r in stressed.iterrows()) or "None"
+    stressed_names = ", ".join(
+        f"{r['Ticker']} ({r['LatestLevel']}, {r['ZScore_252D']:+.2f}σ)" for _, r in stressed.iterrows()
+    ) or "None"
+    tnx_row = radar_df.loc[radar_df["Ticker"] == "^TNX"].iloc[0]
+    gold_row = radar_df.loc[radar_df["Ticker"] == "GC=F"].iloc[0]
 
     notes = {
         "finance_context": (
             "Equities rarely crash in a vacuum—cross-asset stress usually originates in implied volatility (^VIX), "
-            "sovereign borrowing costs (^TNX), US Dollar liquidity tightening (DXY), or energy inflation shocks (Brent Crude)."
+            "sovereign borrowing costs (^TNX), US Dollar liquidity tightening (DXY), or energy/liquidity shocks."
         ),
         "ds_methodology": (
-            "Each macro gauge is standardized onto a common statistical yardstick using its full 2015–Present empirical "
-            "percentile rank and 252-day rolling Z-score, while preserving native unit conventions (bps for ^TNX, points for ^VIX)."
+            "All 6 gauges are standardized via rolling 252-day Z-scores with explicit direction (+Spike vs -Selloff). "
+            "Full 2015–Present percentiles apply to mean-reverting gauges (^VIX, ^TNX, DXY), while trending assets (Gold, BTC) "
+            "are judged strictly on stationary 252-day deviations rather than raw 11-year price levels."
         ),
         "key_insight": (
-            f"Active Stress / Elevated Macro Gauges ({len(stressed)}/6): {stressed_names}. "
-            f"US 10Y Yield (^TNX) sits at the {radar_df.loc[radar_df['Ticker']=='^TNX', 'HistPct_2015_26'].iloc[0]}th "
-            f"historical percentile since 2015, while Gold sits at the "
-            f"{radar_df.loc[radar_df['Ticker']=='GC=F', 'HistPct_2015_26'].iloc[0]}th percentile."
+            f"Active Stress / Dislocated Macro Gauges ({len(stressed)}/6): {stressed_names}. "
+            f"US 10Y Yield (^TNX) sits at {tnx_row['LatestLevel']}% ({tnx_row['HistPct_2015_26']}th percentile since 2015, {tnx_row['ZScore_252D']:+.2f}σ), "
+            f"while Gold sits at {gold_row['ZScore_252D']:+.2f}σ vs its 252-day mean ({gold_row['Pct_252D']}th 1Y percentile)."
         ),
-        "table_summary": "Combines current macro levels, 1D/1M/YTD moves, 12-year percentiles, and 252D Z-scores to pinpoint where global risk originates today.",
+        "table_summary": "Combines current macro levels, 1D/1M/YTD moves, 1Y percentiles, and directional 252D Z-scores (+Spike vs -Selloff) to pinpoint where global risk originates today.",
     }
     return {"radar_df": radar_df, "series_df": ts, "notes": notes}
 
@@ -352,14 +367,18 @@ def audit_safe_haven_effectiveness() -> dict[str, Any]:
         corr_crash = float(r_crash.corr(sp_ret[crash_mask]))
         corr_calm = float(r_calm.corr(sp_ret[calm_mask]))
 
+        # Empirical crash beta relative to S&P 500 worst-5% days (sp_crash_bps is negative)
+        crash_beta = round(crash_bps / sp_crash_bps, 2) if abs(sp_crash_bps) > 1e-6 else 0.0
         if crash_bps > 10.0 and crash_win >= 55.0:
             verdict = "True Crisis Safe Haven"
         elif crash_bps > -15.0 and crash_win >= 45.0:
             verdict = "Partial Cushion / Diversifier"
-        elif crash_bps > -120.0:
-            verdict = "Defensive Beta (Falls Less)"
+        elif crash_beta < 0.75:
+            verdict = "Defensive Equity (Falls Less Than S&P)" if "Equity" in role else "Lower-Beta Asset (Falls Less Than S&P)"
+        elif crash_beta <= 1.05:
+            verdict = "Market-Like Equity Risk"
         else:
-            verdict = "High-Beta Risk Asset (Not a Haven)"
+            verdict = "High-Beta Risk Asset (Amplifies Crashes)"
 
         rows.append(
             {
@@ -367,6 +386,7 @@ def audit_safe_haven_effectiveness() -> dict[str, Any]:
                 "Asset": name,
                 "Role": role,
                 "CrashDay_Mean_bps": round(crash_bps, 1),
+                "Crash_Beta_vs_SP500": crash_beta,
                 "CrashDay_WinRate_Pct": round(crash_win, 1),
                 "HighVIX_Mean_bps": round(panic_bps, 1),
                 "Corr_With_SP500_Calm": round(corr_calm, 3),
