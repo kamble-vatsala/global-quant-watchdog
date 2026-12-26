@@ -8,8 +8,22 @@ let _t1Window = "1Y";
 let _t1Layer = "Equity_Index";
 let _t1StartDate = "";
 let _t1EndDate = "";
+let _t1CompactMode = true;
+let _t1LastScRows = [];
 
 const _T1_WINDOWS = ["5D", "10D", "1M", "3M", "6M", "YTD", "1Y", "3Y", "5Y", "ALL"];
+
+const _T1_COMPACT_COLS = [
+  "Ticker",
+  "AssetName",
+  "ReturnBasis",
+  "LatestClose",
+  "CAGR_1Y_Pct",
+  "CAGR_Full_Pct",
+  "Sharpe",
+  "MaxDD_Pct",
+  "TrendState",
+];
 
 const _T1_SCORECARD_COLS = [
   "Ticker",
@@ -90,6 +104,7 @@ async function renderTab1Pulse(container) {
     ]);
 
     const scRows = _t1PickArray(scRes, ["scorecard_df"]);
+    _t1LastScRows = scRows;
     const raceRows = _t1PickArray(raceRes, ["race_df", "series_df", "curves_df", "timeline_df", "normalized_df"]);
     const animRows = _t1PickArray(animRes, ["frames_df", "animation_df", "annual_df", "bubble_df"]);
     const us23Rows = _t1PickArray(us23Res, ["summary_df", "microstructure_df", "comparison_df", "regime_df", "stats_df"]);
@@ -131,17 +146,17 @@ async function renderTab1Pulse(container) {
       <!-- KPI Summary Strip -->
       <div class="grid-kpi">
         <div class="kpi-box">
-          <div class="kpi-label">Active Layer Leader (${escapeHtml(_t1Layer)})</div>
+          <div class="kpi-label">Long-Term Leader (Full CAGR · ${escapeHtml(_t1Layer)})</div>
           <div class="kpi-val">${escapeHtml(topLeader.Ticker || "—")}</div>
-          <div class="kpi-sub">Full CAGR: ${topLeader.CAGR_Full_Pct ?? "—"}% · Sharpe (rf=0%): ${topLeader.Sharpe ?? "—"}</div>
+          <div class="kpi-sub">2015+ CAGR: ${topLeader.CAGR_Full_Pct ?? "—"}% · Sharpe (rf=0%): ${topLeader.Sharpe ?? "—"}</div>
         </div>
         <div class="kpi-box">
-          <div class="kpi-label">200-Day SMA Uptrend Breadth</div>
+          <div class="kpi-label">200-Day SMA Trend Breadth</div>
           <div class="kpi-val">${above200} / ${scRows.length}</div>
-          <div class="kpi-sub">Assets trading above 200-day moving average</div>
+          <div class="kpi-sub">Latest close &ge; 200-day simple moving average</div>
         </div>
         <div class="kpi-box">
-          <div class="kpi-label">Macro Stress Gauges Dislocated</div>
+          <div class="kpi-label">Macro Gauges Elevated / Stressed</div>
           <div class="kpi-val">${stressedGauges} / ${gauges.length}</div>
           <div class="kpi-sub">VIX, DXY, US10Y, Gold, Brent Oil &amp; Bitcoin</div>
         </div>
@@ -200,8 +215,15 @@ async function renderTab1Pulse(container) {
               .join("")}
           </div>
         </div>
+        <div class="date-range-bar" style="justify-content:space-between;margin-top:4px;">
+          <div class="control-row" id="t1-col-mode">
+            <button type="button" class="sub-pill ${_t1CompactMode ? "active" : ""}" onclick="toggleT1ColMode(true)">Compact View (9 Cols)</button>
+            <button type="button" class="sub-pill ${!_t1CompactMode ? "active" : ""}" onclick="toggleT1ColMode(false)">All Metrics (19 Cols)</button>
+          </div>
+          <span style="font-size:0.75rem;color:#94a3b8">Note: Multi-currency Sharpe/Sortino use rf = 0.0% (modestly higher by ~0.15–0.25 vs. USD cash rates on low-vol indices).</span>
+        </div>
         <div id="t1-scorecard-table">
-          ${renderDataTable(scRows, _T1_SCORECARD_COLS)}
+          ${renderDataTable(scRows, _t1CompactMode ? _T1_COMPACT_COLS : _T1_SCORECARD_COLS)}
         </div>
         <div id="t1-scorecard-summary">${renderTableSummary(scRes.notes && scRes.notes.table_summary)}</div>
       </div>
@@ -551,10 +573,22 @@ async function updateT1Layer(layer) {
   try {
     const scRes = await apiGet(`/api/analytics/a01/scorecard?layer=${encodeURIComponent(layer)}`);
     const scRows = _t1PickArray(scRes, ["scorecard_df"]);
+    _t1LastScRows = scRows;
     if (subEl) subEl.textContent = _t1ScorecardSubtitle(layer);
-    if (tblEl) tblEl.innerHTML = renderDataTable(scRows, _T1_SCORECARD_COLS);
+    if (tblEl) tblEl.innerHTML = renderDataTable(scRows, _t1CompactMode ? _T1_COMPACT_COLS : _T1_SCORECARD_COLS);
     if (sumEl) sumEl.innerHTML = renderTableSummary(scRes.notes && scRes.notes.table_summary);
   } catch (err) {
     if (tblEl) tblEl.innerHTML = renderError(err);
   }
+}
+
+function toggleT1ColMode(isCompact) {
+  _t1CompactMode = Boolean(isCompact);
+  const btns = document.querySelectorAll('#t1-col-mode .sub-pill');
+  if (btns.length >= 2) {
+    btns[0].classList.toggle('active', _t1CompactMode);
+    btns[1].classList.toggle('active', !_t1CompactMode);
+  }
+  const tblEl = document.getElementById('t1-scorecard-table');
+  if (tblEl) tblEl.innerHTML = renderDataTable(_t1LastScRows, _t1CompactMode ? _T1_COMPACT_COLS : _T1_SCORECARD_COLS);
 }

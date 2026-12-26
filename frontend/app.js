@@ -69,6 +69,8 @@ const HUMAN_COL_LABELS = {
   Net_Spillover_Score: "Net Spillover",
   Strong_Edges_Out: "Strong Out",
   Strong_Edges_In: "Strong In",
+  Mean_Outbound_FStat: "Mean Out F-Stat",
+  Sig_Out_Edges: "Sig Out (p<1%)",
   Global_Role: "Role",
   Cpk_2PctLane: "Cpk (±2% Lane)",
   Downside_Shock_DPMO: "Shock DPMO",
@@ -226,7 +228,8 @@ function formatNumberClean(colName, rawVal) {
       col.includes("month"));
   if (isIntCol) return val.toLocaleString();
   const isThreeDec = col.includes("corr") || col.includes("beta") && !col.includes("crash_beta");
-  const digits = isThreeDec ? 3 : col.includes("bps") || col.includes("pct_252") || col.includes("histpct") || col.includes("dpmo") ? 1 : 2;
+  const isOneDec = col.includes("bps") || col.includes("pct_252") || col.includes("histpct") || col.includes("dpmo") || col.includes("avgabsovernight") || col.includes("avgabsintraday") || col.includes("overnightshare");
+  const digits = isThreeDec ? 3 : isOneDec ? 1 : 2;
   return val.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
 
@@ -365,13 +368,15 @@ async function hydrateTopHeader() {
     const asOfDate = (health && health.latest_market_date) || (lh && lh.date_end) || "—";
     const lhPill = document.getElementById("hdr-lakehouse-pill");
     if (lhPill) {
+      const refUtc = (health && health.last_refreshed_utc) ? health.last_refreshed_utc : "n/a";
       if (health && health.is_stale) {
         lhPill.className = "pill mono pill-stale";
         lhPill.textContent = `As-Of: ${asOfDate} (${health.data_age_days}d old)`;
-        lhPill.title = "Data is older than 4 calendar days — refresh pipeline to sync latest market closes.";
+        lhPill.title = `Last refreshed: ${refUtc}. Data is older than 4 calendar days — refresh pipeline to sync latest closes.`;
       } else {
         lhPill.className = "pill mono";
         lhPill.textContent = `EOD As-Of: ${asOfDate} · ${lh.asset_count} Assets`;
+        lhPill.title = `Last successful pipeline refresh: ${refUtc}`;
       }
     }
 
@@ -387,11 +392,12 @@ async function hydrateTopHeader() {
       if (purposeEl) {
         const india = brief.india_premarket_cue || {};
         const gapVal = india.implied_opengap_bps !== undefined ? `${india.implied_opengap_bps > 0 ? "+" : ""}${india.implied_opengap_bps} bps` : "—";
-        const staleTag = health && health.is_stale ? ` · <span class="badge badge-amber">Data ${health.data_age_days}d old</span>` : "";
+        const refShort = (health && health.last_refreshed_utc) ? ` · <span style="color:#94a3b8;font-size:0.82rem">Refreshed ${escapeHtml(health.last_refreshed_utc)}</span>` : "";
+        const staleTag = health && health.is_stale ? ` · <span class="badge badge-amber">Stale: ${health.data_age_days}d old</span>` : "";
         purposeEl.innerHTML = `
           As of <strong>${escapeHtml(asOfDate)}</strong> (EOD): Global market stress reads
           <strong>${score}/100 (${escapeHtml(verdict.split(":")[0])})</strong> with VIX at <strong>${escapeHtml(brief.external_vix)}</strong>.
-          For India's Nifty 50, prior-day global cues imply a 9:15 AM opening gap of <strong>${escapeHtml(gapVal)}</strong> (${escapeHtml(india.bias || "Neutral")})${staleTag}.
+          For India's Nifty 50, prior-day global cues imply a 9:15 AM opening gap of <strong>${escapeHtml(gapVal)}</strong> (${escapeHtml(india.bias || "Neutral")})${refShort}${staleTag}.
         `;
       }
     }
@@ -404,7 +410,7 @@ async function hydrateTopHeader() {
   }
 }
 
-function switchTab(tabId) {
+function switchTab(tabId, subTarget = null) {
   WATCHDOG_STATE.activeTab = tabId;
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     btn.classList.toggle("active", btn.getAttribute("data-tab") === tabId);
@@ -418,6 +424,9 @@ function switchTab(tabId) {
   } else if (tabId === "tab2" && typeof renderTab2Contagion === "function") {
     renderTab2Contagion(vp);
   } else if (tabId === "tab3" && typeof renderTab3Models === "function") {
+    if (subTarget && typeof _t3ActiveModel !== "undefined") {
+      _t3ActiveModel = subTarget;
+    }
     renderTab3Models(vp);
   } else if (tabId === "tab4" && typeof renderTab4Control === "function") {
     renderTab4Control(vp);

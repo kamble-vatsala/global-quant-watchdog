@@ -88,7 +88,7 @@ app = FastAPI(
         "powered by a read-only DuckDB Lakehouse (US, UK/EU, Japan, China/HK & India — 2015–2026). "
         "Educational quantitative analytics only (100% public EOD data). Not investment advice."
     ),
-    version="2.1.0",
+    version="2.2.0",
     lifespan=lifespan,
 )
 

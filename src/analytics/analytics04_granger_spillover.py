@@ -343,9 +343,67 @@ def compute_granger_spillover_matrix(max_lag: int = 3) -> dict[str, Any]:
         )
     }
 
+    # Build Strict T-1..T-p Granger Leaderboard directly from granger_df so Heatmap & Table agree 100%
+    # (avoids confounding directional transmission with same-day shared-news co-movement).
+    g_rows: list[dict[str, Any]] = []
+    for tk in CORE_INDICES:
+        mkt_name = str(granger_df.loc[granger_df["Source"] == tk, "SourceMarket"].iloc[0])
+        out_sig = granger_df[(granger_df["Source"] == tk) & (granger_df["Granger_PValue"] < 0.01)]
+        in_sig = granger_df[(granger_df["Target"] == tk) & (granger_df["Granger_PValue"] < 0.01)]
+        out_dr2 = round(float(out_sig["Delta_R2_Pct"].sum()), 2)
+        in_dr2 = round(float(in_sig["Delta_R2_Pct"].sum()), 2)
+        net_dr2 = round(out_dr2 - in_dr2, 2)
+        mean_f = round(float(granger_df.loc[granger_df["Source"] == tk, "Granger_FStat"].mean()), 2)
+        if net_dr2 >= 15.0:
+            role_lbl = "Major Shock Exporter"
+        elif net_dr2 > 0.0:
+            role_lbl = "Mild Net Exporter"
+        elif net_dr2 > -15.0:
+            role_lbl = "Balanced / Regional"
+        else:
+            role_lbl = "Net Shock Receiver"
+        g_rows.append(
+            {
+                "Ticker": tk,
+                "Market": mkt_name,
+                "Outbound_DeltaR2_Sum": out_dr2,
+                "Inbound_DeltaR2_Sum": in_dr2,
+                "Net_Spillover_Score": net_dr2,
+                "Mean_Outbound_FStat": mean_f,
+                "Sig_Out_Edges": int(len(out_sig)),
+                "Global_Role": role_lbl,
+            }
+        )
+    granger_leaderboard_df = (
+        pd.DataFrame(g_rows)
+        .sort_values(["Outbound_DeltaR2_Sum", "Net_Spillover_Score"], ascending=False)
+        .reset_index(drop=True)
+    )
+    top_g_exp = granger_leaderboard_df.iloc[0]
+    bot_g_exp = granger_leaderboard_df.iloc[-1]
+    notes["finance_context"] = (
+        "Strict multi-lag (T-1 to T-3) Granger tests isolate true cross-session shock transmission from "
+        "same-day co-movement where European and US exchanges react simultaneously to shared macro headlines."
+    )
+    notes["ds_methodology"] = (
+        f"Restricted vs. Unrestricted OLS F-tests (lags 1..{max_lag}, strict T-1+) across all 56 directed pairs. "
+        "Leaderboard aggregates statistically significant (p < 0.01) Outbound vs. Inbound incremental ΔR² from the exact same matrix."
+    )
+    notes["key_insight"] = (
+        f"Strict T-1..T-{max_lag} Granger Causality: {top_g_exp['Market']} exports the largest lagged shock volume "
+        f"(Outbound ΔR² = {top_g_exp['Outbound_DeltaR2_Sum']:.1f}%, Net = {top_g_exp['Net_Spillover_Score']:+.1f}%, "
+        f"Mean F = {top_g_exp['Mean_Outbound_FStat']:.1f}), whereas {bot_g_exp['Market']} exports the least "
+        f"(Outbound ΔR² = {bot_g_exp['Outbound_DeltaR2_Sum']:.1f}%)."
+    )
+    notes["table_summary"] = (
+        "Ranked by Strict T-1..T-3 Outbound Granger ΔR² (p < 0.01) directly matching the heatmap on the left — "
+        "eliminating same-day shared-news confounding."
+    )
+
     return {
         "max_lag": max_lag,
         "granger_df": granger_df,
+        "granger_leaderboard_df": granger_leaderboard_df,
         "fstat_matrix_df": f_mat,
         "pvalue_matrix_df": p_mat,
         "notes": notes,

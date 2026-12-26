@@ -98,9 +98,11 @@ def health_check() -> dict[str, Any]:
         try:
             n_assets = int(con.execute("SELECT COUNT(*) FROM dim_assets").fetchone()[0])
             max_dt_raw = con.execute("SELECT MAX(TradeDate) FROM silver_market_daily").fetchone()[0]
+            ref_utc_raw = con.execute("SELECT MAX(IngestedAtUTC) FROM dim_assets").fetchone()[0]
         finally:
             con.close()
         latest_market_date = str(max_dt_raw)[:10] if max_dt_raw is not None else None
+        last_refreshed_utc = str(ref_utc_raw) if ref_utc_raw is not None else None
         data_age_days = None
         is_stale = False
         if latest_market_date:
@@ -110,10 +112,11 @@ def health_check() -> dict[str, Any]:
             {
                 "status": "ok",
                 "service": "global-quant-watchdog",
-                "version": "2.1.0",
+                "version": "2.2.0",
                 "duckdb_ready": True,
                 "assets_loaded": n_assets,
                 "latest_market_date": latest_market_date,
+                "last_refreshed_utc": last_refreshed_utc,
                 "data_age_days": data_age_days,
                 "is_stale": is_stale,
                 "compliance_mode": "Educational quantitative analytics only (100% public EOD data). Not investment advice.",
@@ -158,38 +161,28 @@ def get_dmaic_status() -> dict[str, Any]:
 
     t0 = time.perf_counter()
     inv = _fetch_lakehouse_inventory()
-    silver_rows = next((t["rows"] for t in inv.get("tables", []) if t.get("table") == "silver_market_daily"), inv["total_rows"])
+    silver_entry = next((t for t in inv["tables"] if t["table_name"] == "silver_market_daily"), None)
+    if silver_entry is None:
+        raise HTTPException(status_code=500, detail="silver_market_daily missing from lakehouse inventory.")
+    silver_rows = int(silver_entry["row_count"])
 
-    # Pull live Whipsaw DPMO & Slippage COPQ stats directly from A06 cache (matches Tab 4 table 100%)
-    analyze_metric = "7 Standalone Analytics · Cross-Border Contagion & Six Sigma COPQ"
-    try:
-        whip_df = _cached_a06_spc_bundle("Equity_Index", 10.0)["whipsaw_copq"]["summary_df"]
-        base_r = whip_df[whip_df["Strategy"].str.contains("Standard Trend", case=False)].iloc[0]
-        imp_r = whip_df[whip_df["Strategy"].str.contains("Six Sigma Regime", case=False)].iloc[0]
-        dpmo_cut = ((float(base_r["Avg_Whipsaw_DPMO"]) - float(imp_r["Avg_Whipsaw_DPMO"])) / max(float(base_r["Avg_Whipsaw_DPMO"]), 1.0)) * 100.0
-        copq_cut = ((float(base_r["Avg_Slippage_COPQ_bps_yr"]) - float(imp_r["Avg_Slippage_COPQ_bps_yr"])) / max(float(base_r["Avg_Slippage_COPQ_bps_yr"]), 0.1)) * 100.0
-        analyze_metric = f"7 Analytics · -{dpmo_cut:.1f}% <=20D Whipsaw DPMO · -{copq_cut:.1f}% Slippage COPQ"
-    except Exception:
-        pass
+    # Pull live Whipsaw DPMO & Slippage COPQ directly from A06 cache (fail loudly if schema changes)
+    whip_df = _cached_a06_spc_bundle("Equity_Index", 10.0)["whipsaw_copq"]["summary_df"]
+    base_r = whip_df[whip_df["Strategy"].str.contains("Standard Trend", case=False)].iloc[0]
+    imp_r = whip_df[whip_df["Strategy"].str.contains("Six Sigma Regime", case=False)].iloc[0]
+    dpmo_cut = ((float(base_r["Avg_Whipsaw_DPMO"]) - float(imp_r["Avg_Whipsaw_DPMO"])) / max(float(base_r["Avg_Whipsaw_DPMO"]), 1.0)) * 100.0
+    copq_cut = ((float(base_r["Avg_Slippage_COPQ_bps_yr"]) - float(imp_r["Avg_Slippage_COPQ_bps_yr"])) / max(float(base_r["Avg_Slippage_COPQ_bps_yr"]), 0.1)) * 100.0
+    analyze_metric = f"7 Analytics · -{dpmo_cut:.1f}% <=20D Whipsaw DPMO · -{copq_cut:.1f}% Slippage COPQ"
 
-    # Pull live M07 India Opening Gap R2 & M08 Whipsaw stats directly from Model caches (zero Tab 3 vs Tab 4 drift!)
-    improve_metric = "9 Standalone Models · Purged Walk-Forward & T-1 Causal Validation"
-    try:
-        r_m7 = _cached_m07()
-        r_m8 = _cached_m08("GLOBAL_TOP5", 10.0)
-        gap_df = r_m7["oos_comparison_df"]
-        gap_r2 = float(gap_df[gap_df["Horizon"].str.contains("Opening Gap", case=False)].iloc[0]["Ridge_OOS_R2_Pct"])
-        m8_df = r_m8["scorecard_df"]
-        m8_row = m8_df[m8_df["Strategy"].str.contains("Adaptive|Watchdog|Regime", case=False)].iloc[0]
-        whip_col = next((c for c in m8_df.columns if "Whipsaw" in c and "Defect" in c or c == "Whipsaw_Defects"), None)
-        rt_col = next((c for c in m8_df.columns if "RoundTrip" in c or c == "RoundTrips"), None)
-        if whip_col and rt_col:
-            m8_txt = f"M8 {int(m8_row[whip_col])}/{int(m8_row[rt_col])} <=20D Whipsaws"
-        else:
-            m8_txt = f"M8 Net MaxDD {m8_row.get('MaxDD_Pct', 'n/a')}%"
-        improve_metric = f"9 Models · India 9:15 AM Gap {gap_r2:.1f}% OOS R² · {m8_txt}"
-    except Exception:
-        pass
+    # Pull live M07 India Opening Gap R2 & M08 Flagship Whipsaws directly from caches (zero silent swallowing)
+    r_m7 = _cached_m07()
+    r_m8 = _cached_m08("GLOBAL_TOP5", 10.0)
+    gap_df = r_m7["efficiency_df"]
+    gap_r2 = float(gap_df[gap_df["Nifty50_Session_Segment"].str.contains("Opening Gap", case=False)].iloc[0]["Ridge_OOS_R2_Pct"])
+    m8_df = r_m8["leaderboard_df"]
+    m8_row = m8_df[m8_df["Strategy"].str.contains("Flagship", case=False)].iloc[0]
+    m8_txt = f"M8 {int(m8_row['Whipsaw_Defects'])}/{int(m8_row['Defensive_Cycles'])} <=20D Whipsaws"
+    improve_metric = f"9 Models · India 9:15 AM Gap {gap_r2:.1f}% OOS R² · {m8_txt}"
 
     phases = [
         {
@@ -223,9 +216,9 @@ def get_dmaic_status() -> dict[str, Any]:
         {
             "phase": "5. Control",
             "artifact": "docs_consulting/05_DMAIC_Control_and_Damage_Control.md",
-            "status": "ACTIVE (v2.1)",
-            "headline_metric": "SR 11-7–Aligned Self-Validation · 10/10 CI Gates · Freshness Probe",
-            "takeaway": "Automated Poka-Yoke regression gates, live /api/health staleness checks, synced Looker BI marts, and $0/mo Cloud Run guardrails.",
+            "status": "ACTIVE (v2.2)",
+            "headline_metric": "SR 26-2–Aligned Self-Validation (Apr 2026) · 10/10 Cloud Gates · Freshness Probe",
+            "takeaway": "Automated Poka-Yoke regression gates (9/9 local, 10/10 cloud), live /api/health refresh timestamps, and $0/mo Cloud Run guardrails.",
         },
     ]
     return make_api_response(

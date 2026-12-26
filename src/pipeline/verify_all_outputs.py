@@ -555,10 +555,26 @@ def gate_9_poka_yoke_negative_injection_and_parity() -> str:
         if isinstance(v_df, pd.DataFrame) and v_df.astype(str).apply(lambda c: c.str.contains(r"\(Holiday\)", regex=True)).any().any():
             raise AssertionError(f"v2.1 Regression: Blind '(Holiday)' tag found in M07.{k_df}.")
 
+    # 8. v2.2 Poka-Yoke: Model 2 GARCH empirical baseline prevents near-IGARCH 31% blow-up on ^GSPC
+    from src.analytics import analytics04_granger_spillover as a04
+    from src.models import model02_garch_cross_vol as m02
+
+    g_scan = m02.scan_global_garch_regimes()["scanner_df"]
+    spx_lr = float(g_scan.loc[g_scan["Ticker"] == "^GSPC", "LongRun_Vol"].iloc[0])
+    if spx_lr > 22.0 or spx_lr < 12.0:
+        raise AssertionError(f"v2.2 Regression: ^GSPC GARCH LongRun_Vol={spx_lr}% diverged from empirical (~17.8%).")
+
+    # 9. v2.2 Poka-Yoke: Strict T-1 Granger Leaderboard aligns with Heatmap (US S&P 500 > China Shanghai outbound)
+    gr_lb = a04.compute_granger_spillover_matrix(max_lag=3)["granger_leaderboard_df"]
+    spx_out = float(gr_lb.loc[gr_lb["Ticker"] == "^GSPC", "Outbound_DeltaR2_Sum"].iloc[0])
+    sha_out = float(gr_lb.loc[gr_lb["Ticker"] == "000001.SS", "Outbound_DeltaR2_Sum"].iloc[0])
+    if spx_out <= sha_out:
+        raise AssertionError(f"v2.2 Regression: Strict T-1 Granger outbound broken (SPX={spx_out} <= SHA={sha_out}).")
+
     return (
-        f"7/7 Poka-Yoke controls verified (M6 stale | M8 outage | OHLC cap=4/4 | "
-        f"A06 Sortino={syn_out['Net_Sortino']:.2f} | 8/8 1Y parity={max_1y_diff:.2f}% | "
-        f"XLP Defensive | M09 Zero-Drift P50=${nvda_p50:,.0f})"
+        f"9/9 Poka-Yoke controls verified (M6 stale | M8 outage | OHLC=4/4 | "
+        f"A06 Sortino={syn_out['Net_Sortino']:.2f} | 8/8 1Y={max_1y_diff:.2f}% | "
+        f"XLP Def | M09 P50=${nvda_p50:,.0f} | GARCH SPX LR={spx_lr:.1f}% | Granger SPX>{sha_out:.1f})"
     )
 
 
@@ -641,7 +657,7 @@ def main() -> int:
     args = parser.parse_args()
 
     print("=" * 92)
-    print("GLOBAL QUANT WATCHDOG — SR 11-7 AUTOMATED VERIFICATION & POKA-YOKE REGRESSION GATE")
+    print("GLOBAL QUANT WATCHDOG — SR 26-2–ALIGNED AUTOMATED VERIFICATION & POKA-YOKE GATE")
     print("=" * 92)
 
     marts = _load_marts(from_csv=args.from_csv)

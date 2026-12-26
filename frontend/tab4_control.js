@@ -48,7 +48,7 @@ async function renderTab4Control(container) {
         <div class="card-title-row">
           <div>
             <div class="card-title">1. Unified Global Turmoil Gauge &amp; Executive Brief (EOD As-Of ${escapeHtml(brief.as_of_date)})</div>
-            <span class="latency-tag">Combines 7 independent risk engines (Turbulence, GARCH, HMM, IsoForest, XGBoost, Tactical Backtest &amp; SPC) · Synced with Looker BI Deck</span>
+            <span class="latency-tag">Combines 7 independent risk engines (Turbulence, GARCH, HMM, IsoForest, XGBoost, Tactical Backtest &amp; SPC) · Compare EOD As-Of dates when viewing Looker BI Deck</span>
           </div>
           <span class="badge ${brief.composite_turmoil_score >= 60 ? "badge-red" : brief.composite_turmoil_score >= 35 ? "badge-amber" : "badge-green"}">
             ${escapeHtml(brief.traffic_light_verdict)}

@@ -109,26 +109,27 @@ async function renderTab2Contagion(container) {
       <div class="card">
         <div class="card-title-row">
           <div>
-            <div class="card-title">4. Directional Shock Transmission: Granger Causality (Gross Outbound vs. Net Exporter)</div>
-            <span class="latency-tag">Module A04 · Strict T-1 Multi-Lag F-Tests + Clock-Aligned HC3 OLS</span>
+            <div class="card-title">4. Directional Shock Transmission: Strict T-1..T-3 Granger Causality</div>
+            <span class="latency-tag">Module A04 · Strict T-1..T-3 Lagged F-Tests (Chart &amp; Table 100% Aligned; Zero Same-Day Shared-News Confounding)</span>
           </div>
         </div>
-        ${renderRecruiterNotes(clk.notes)}
+        ${renderRecruiterNotes(gr.notes)}
         <div class="grid-2">
           <div>
             <div id="t2-granger-heatmap" class="plot-box" style="min-height:360px"></div>
             ${renderGraphSummary(gr.notes && gr.notes.graph_summary)}
           </div>
           <div>
-            ${renderDataTable(clk.leaderboard_df || [], [
+            ${renderDataTable(gr.granger_leaderboard_df || [], [
               "Market",
-              "CloseUTC_Hour",
               "Outbound_DeltaR2_Sum",
               "Inbound_DeltaR2_Sum",
               "Net_Spillover_Score",
+              "Mean_Outbound_FStat",
+              "Sig_Out_Edges",
               "Global_Role",
             ])}
-            ${renderTableSummary(clk.notes && clk.notes.table_summary)}
+            ${renderTableSummary(gr.notes && gr.notes.table_summary)}
           </div>
         </div>
         <div style="margin-top:16px">

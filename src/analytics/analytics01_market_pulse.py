@@ -528,8 +528,8 @@ def get_us_23x5_microstructure() -> dict[str, Any]:
                 AssetName,
                 CASE WHEN Is_US_23x5_Era THEN 'Post-Dec 6, 2026 (23x5 Era)' ELSE 'Pre-Dec 6, 2026 (Legacy)' END AS Regime,
                 COUNT(*) AS Sessions,
-                ROUND(AVG(ABS(OvernightReturn)) * 100.0, 3) AS AvgAbsOvernight_Pct,
-                ROUND(AVG(ABS(CoreIntradayReturn)) * 100.0, 3) AS AvgAbsIntraday_Pct,
+                ROUND(AVG(ABS(OvernightReturn)) * 100.0, 1) AS AvgAbsOvernight_Pct,
+                ROUND(AVG(ABS(CoreIntradayReturn)) * 100.0, 1) AS AvgAbsIntraday_Pct,
                 ROUND(
                     100.0 * AVG(ABS(OvernightReturn)) /
                     NULLIF(AVG(ABS(OvernightReturn)) + AVG(ABS(CoreIntradayReturn)), 0),

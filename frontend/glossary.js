@@ -231,12 +231,12 @@ const WATCHDOG_GLOSSARY = {
           "Clearly disclosed as in-sample descriptive baselines on fat-tailed equity returns (not forward trading signals).",
       },
       {
-        term: "Poka-Yoke (Mistake-Proofing) & SR 11-7–Aligned Validation",
+        term: "Poka-Yoke (Mistake-Proofing) & SR 26-2–Aligned Validation (Apr 2026)",
         where: "CI/CD & docs_consulting/05_...",
         plain:
-          "Automated tests that deliberately inject broken inputs (stale dates, corrupted values, missing columns) to verify our code catches errors loudly instead of failing silently, inspired by Federal Reserve SR 11-7 model risk principles.",
+          "Automated tests that deliberately inject broken inputs (stale dates, corrupted values, missing columns) to verify our code catches errors loudly instead of failing silently, inspired by Federal Reserve SR 26-2 model risk principles (which superseded SR 11-7 in April 2026).",
         why:
-          "Honestly framed as self-validation & automated regression gates (since true regulatory SR 11-7 sign-off requires an independent second-line bank validator).",
+          "Honestly framed as developer self-validation & automated regression gates (since formal regulatory bank sign-off requires an independent second-line validator).",
       },
       {
         term: "DuckDB + FastAPI + Cloud Run + BigQuery Sandbox",
@@ -267,7 +267,9 @@ const COL_TOOLTIPS = {
   Crash_Beta_vs_SP500: "Asset's average move divided by S&P 500's drop on the worst 5% crash days (<0 = Safe Haven, <0.75 = Defensive).",
   Outbound_DeltaR2_Sum: "Total gross explanatory power (ΔR²) exported by this market to all 7 global peers.",
   Inbound_DeltaR2_Sum: "Total explanatory power (ΔR²) absorbed by this market from global peers.",
-  Net_Spillover_Score: "Outbound ΔR² minus Inbound ΔR² (insulated markets can rank high on Net even if US exports more Gross shocks).",
+  Net_Spillover_Score: "Strict T-1..T-3 Outbound ΔR² minus Inbound ΔR² (positive = net shock exporter; negative = net receiver).",
+  Mean_Outbound_FStat: "Average multi-lag (T-1..T-3) Granger F-statistic exported to all 7 global peers.",
+  Sig_Out_Edges: "Count of peer markets (out of 7) significantly Granger-caused at p < 0.01.",
   Cpk_2PctLane: "Six Sigma Process Capability inside a ±2.0% daily return lane (higher = calmer market).",
   Downside_Shock_DPMO: "Defects Per Million Opportunities: frequency of extreme negative -3σ daily shocks.",
   Avg_Whipsaw_DPMO: "Losing short-term round-trip trades (<=20 trading days) per 1,000,000 evaluated trading days.",

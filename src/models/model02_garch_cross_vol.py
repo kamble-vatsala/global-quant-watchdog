@@ -246,15 +246,11 @@ def fit_garch_single_market(
     cond_vol_daily = np.asarray(res_full.conditional_volatility, dtype=np.float64)
     cond_vol_ann = cond_vol_daily * ann_sqrt
 
-    # Long-run equilibrium volatility & Shock Half-Life (with near-integrated safeguard)
-    if persistence < 0.995:
-        h_lr = omega / (1.0 - persistence)
-        lr_vol_ann = float(np.sqrt(h_lr * ann_mult))
-        half_life_days = round(float(np.log(0.5) / np.log(persistence)), 1)
-    else:
-        h_lr = float(np.var(r_pct, ddof=1))
-        lr_vol_ann = float(np.sqrt(h_lr * ann_mult))
-        half_life_days = None
+    # Empirical realized full-sample baseline volatility (aligns with Tab 1 AnnVol and avoids
+    # near-IGARCH omega/(1-alpha-beta) denominator blow-up when persistence approaches 0.99+).
+    h_lr = float(np.var(r_pct, ddof=1))
+    lr_vol_ann = float(np.sqrt(h_lr * ann_mult))
+    half_life_days = round(float(np.log(0.5) / np.log(persistence)), 1) if persistence < 0.995 else None
 
     curr_vol_ann = float(cond_vol_ann[-1])
     vol_ratio = curr_vol_ann / max(lr_vol_ann, 1e-6)
@@ -415,12 +411,9 @@ def scan_global_garch_regimes(tickers: list[str] | None = None) -> dict[str, Any
             cond_daily = np.asarray(res.conditional_volatility, dtype=np.float64)
             curr_ann = float(cond_daily[-1] * ann_sqrt)
 
-            if pers < 0.995:
-                lr_ann = float(np.sqrt((omega / (1.0 - pers)) * ann_mult))
-                hl = round(float(np.log(0.5) / np.log(pers)), 1)
-            else:
-                lr_ann = float(np.sqrt(np.var(r_pct, ddof=1) * ann_mult))
-                hl = None
+            # Empirical realized baseline volatility (consistent with Tab 1 AnnVol; prevents near-IGARCH blow-up)
+            lr_ann = float(np.sqrt(np.var(r_pct, ddof=1) * ann_mult))
+            hl = round(float(np.log(0.5) / np.log(pers)), 1) if pers < 0.995 else None
 
             # 20-day mean-reverting annualized forecast
             eps_l = float(r_pct[-1] - mu)
