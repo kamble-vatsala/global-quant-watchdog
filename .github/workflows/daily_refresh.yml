@@ -68,14 +68,16 @@ jobs:
         run: python -m src.api.test_api_smoke
 
       - name: 9. Optional Daily Cloud Run Redeploy Sync (Runs when GCP_CLOUD_RUN_SERVICE is configured)
-        if: ${{ vars.GCP_CLOUD_RUN_SERVICE != '' && secrets.GCP_PROJECT_ID != '' && secrets.GCP_SA_KEY != '' }}
+        if: ${{ vars.GCP_CLOUD_RUN_SERVICE != '' }}
         env:
           GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
           GCP_REGION: ${{ vars.GCP_REGION || 'us-central1' }}
           GCP_CLOUD_RUN_SERVICE: ${{ vars.GCP_CLOUD_RUN_SERVICE }}
         run: |
-          gcloud auth activate-service-account --key-file=/tmp/gcp_sa_key.json --project="$GCP_PROJECT_ID"
-          gcloud run deploy "$GCP_CLOUD_RUN_SERVICE" --source . --region "$GCP_REGION" --quiet
+          if [ -n "$GCP_PROJECT_ID" ] && [ -f /tmp/gcp_sa_key.json ]; then
+            gcloud auth activate-service-account --key-file=/tmp/gcp_sa_key.json --project="$GCP_PROJECT_ID"
+            gcloud run deploy "$GCP_CLOUD_RUN_SERVICE" --source . --region "$GCP_REGION" --quiet
+          fi
 
       - name: 10. Cleanup Temporary Credentials
         if: always()
